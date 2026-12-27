@@ -8,6 +8,7 @@ A GTA VI mod that tidies the loot bags in your car's trunk. Stand behind the car
 
 [Watch the video](https://youtu.be/czDaM5QHbqg)
 
+- No extra capacity and no free items: it only tidies what you already have.
 - Works on the current car of both characters, with the trunk open or closed.
 - **Tidy bags** lights up when a bag can be freed. Otherwise the prompt is dark and says **Nothing to tidy**.
 - Money, narcotics and jewelry stay apart, unless mixing them frees a bag.

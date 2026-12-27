@@ -8,6 +8,7 @@ Mod para GTA VI que organiza as bolsas de saque no porta-malas. Fique atrás do 
 
 [Ver o vídeo](https://youtu.be/czDaM5QHbqg)
 
+- Sem capacidade extra e sem itens grátis: só organiza o que você já tem.
 - Funciona no carro atual dos dois personagens, com o porta-malas aberto ou fechado.
 - **Organizar bolsas** acende quando dá para liberar uma bolsa. Quando não dá, o aviso fica apagado e diz **Nada a organizar**.
 - Notas, narcóticos e joias ficam separados, a não ser que misturar libere uma bolsa.
