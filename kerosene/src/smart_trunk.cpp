@@ -20,7 +20,7 @@
 
 #define ADDON_ID "io.github.jnsdias.smart-trunk"
 #define ADDON_NAME "Smart Trunk"
-#define ADDON_VERSION "1.1.0"
+#define ADDON_VERSION "1.1.1"
 
 using core::Bag;
 using core::Guid;
@@ -638,6 +638,7 @@ void gesture_update(double dt) {
 // places below are from. Everything read is checked again.
 
 constexpr uint32_t IMAGE_SIZE = 0xB06D000, IMAGE_TIME = 0x6AF783D4;  // of 1.0.2.1
+constexpr uint32_t IMAGE_EXTRA = 0x4000000;  // launchers that convert the game (LMB 0.9) add sections behind its own
 constexpr uint64_t CARDS_AT = 0x98C17E0, CARDS_WAY[] = {0x28, 0x60, 0x8};
 constexpr int CARD_CAR = 0xB8, CARD_HANDLE = 0xF8;
 constexpr int CARDS_PER_TICK = 16;
@@ -664,7 +665,7 @@ bool is_image(uint64_t address) {
     memcpy(&magic, pe, 4);
     memcpy(&time, pe + 8, 4);
     memcpy(&size, pe + 0x50, 4);
-    if (magic == 0x4550 && time == IMAGE_TIME && size == IMAGE_SIZE) return true;
+    if (magic == 0x4550 && time == IMAGE_TIME && size >= IMAGE_SIZE && size - IMAGE_SIZE <= IMAGE_EXTRA) return true;
     log("game image: time %08X, size %X", time, size);
     return false;
 }

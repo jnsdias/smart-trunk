@@ -1,4 +1,4 @@
--- Smart Trunk 1.1.0 for VISE (Luau, GTA VI 1.0.2.1)
+-- Smart Trunk 1.1.1 for VISE (Luau, GTA VI 1.0.2.1)
 --
 -- Behind your car, trunk open or closed, A (Cross) packs the loot in that trunk into as few bags as possible. The prompt
 -- is dark while there is nothing to tidy. Bags you carry are left alone.
@@ -724,6 +724,7 @@ end
 -- places below are from. Everything read is checked again; if anything is different, the mod goes by what it has seen.
 -- ---------------------------------------------------------------------------------------------------------------------
 local IMAGE_SIZE, IMAGE_TIME = 0xB06D000, 0x6AF783D4 -- of 1.0.2.1
+local IMAGE_EXTRA = 0x4000000 -- launchers that convert the game (LMB 0.9) add sections behind its own
 -- Windows puts the image anywhere in this range, on a multiple of 64 KB, usually the same until Windows is restarted.
 local LOW, HIGH, STRIDE = 0x7FF000000000, 0x800000000000, 0xB000000 -- a stride is a bit less than the image
 local CARDS_AT, CARDS_WAY = 0x98C17E0, { 0x28, 0x60, 0x8 }
@@ -748,8 +749,11 @@ local function is_image(address)
         return false
     end
     local pe = read(address + buffer.readu32(b, 0x3C), 0x54)
-    return pe ~= nil and buffer.readu32(pe, 0) == 0x4550 and buffer.readu32(pe, 8) == IMAGE_TIME
-        and buffer.readu32(pe, 0x50) == IMAGE_SIZE
+    if not pe or buffer.readu32(pe, 0) ~= 0x4550 or buffer.readu32(pe, 8) ~= IMAGE_TIME then
+        return false
+    end
+    local size = buffer.readu32(pe, 0x50)
+    return size >= IMAGE_SIZE and size <= IMAGE_SIZE + IMAGE_EXTRA
 end
 
 local function cards_failed(why)
@@ -1263,4 +1267,4 @@ if vise.on_unload then
         end
     end)
 end
-log("1.1.0 loaded")
+log("1.1.1 loaded")

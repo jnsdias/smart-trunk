@@ -575,7 +575,7 @@ local function with_cards(opts) -- the game's memory with a list of two cards
     g.memory[probe] = 1; g.memory[probe - 0xB000000 * 3] = 1 -- the image, and another module without a start
     if not opts.searching then g.store.image = string.format("%X", IMAGE) end
     g.memory[IMAGE] = 0x5A4D; g.memory[IMAGE + 0x3C] = 0x78
-    g.memory[IMAGE + 0x78] = 0x4550; g.memory[IMAGE + 0x80] = opts.time or 0x6AF783D4; g.memory[IMAGE + 0xC8] = 0xB06D000
+    g.memory[IMAGE + 0x78] = 0x4550; g.memory[IMAGE + 0x80] = opts.time or 0x6AF783D4; g.memory[IMAGE + 0xC8] = opts.size or 0xB06D000
     put(g, IMAGE + 0x98C17E0, 0x283C0D570); put(g, 0x283C0D598, 0x283D00000); put(g, 0x283D00060, 0x283D10000); put(g, 0x283D10008, 0x283DF7000)
     put(g, 0x283DF71C0, 0x283F64338); put(g, 0x283DF71D8, 0x283F64D38); put(g, 0x283DF7000, 0x283FFFFF8)
     function g.card(n, node, name)
@@ -607,6 +607,14 @@ test("cards: a car called with the app, empty trunk", function()
     g.at[a] = 50; g.run(2); eq(g.prompt, nil)
     local new = g.add(g.cars, 0xCA6); g.add(new, 0x37055C7C, 0x23C538BE)
     g.card(1, new, "new"); g.run(4); eq(g.prompt.bright, false, "empty"); g.press = true; g.run(3); eq(g.moved, 0)
+end)
+
+test("cards: a game converted by LMB 0.9.1 (a bigger image) is known, one far too big is not", function()
+    for _, size in ipairs({ 0xB545000, 0x20000000 }) do
+        local g = with_cards({ searching = true, size = size, store = { auto = false } }); g.at = {}
+        g.bag(g.trunk, { { COKE, 1 } }); g.bag(g.trunk, { { COKE, 1 } })
+        g.run(400); eq(g.store.image, size == 0xB545000 and string.format("%X", IMAGE) or nil)
+    end
 end)
 
 test("cards: the image is searched for once, then remembered; a wrong place saved does no harm", function()

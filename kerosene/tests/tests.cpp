@@ -443,6 +443,16 @@ int main(int, char** args) {
         game.ped = {0, -3, 0, 0}, run_for(0.4);
         CHECK(prompt() == "");
     });
+    test("a game converted by LMB 0.9.1 (a bigger image) is known, one far too big is not", [] {
+        for (const uint32_t size : {0xB545000u, 0x20000000u}) {
+            world();
+            bag(trunk, {{COKE, 3}}), bag(trunk, {{COKE, 2}});
+            poke(BASE + 0x80 + 0x50, &size, 4);
+            load(), run_for(3);
+            CHECK(prompt() == (size == 0xB545000u ? "Tidy bags" : ""));
+            kerosene_addon_shutdown();
+        }
+    });
     test("another version of the game: no prompt, the automatic works", [] {
         bag(trunk, {{COKE, 3}}), bag(trunk, {{COKE, 2}});
         poke64(BASE + 0x88, 1);

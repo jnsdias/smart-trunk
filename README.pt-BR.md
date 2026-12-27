@@ -36,15 +36,17 @@ Os itens não podem ser divididos, então um encaixe muito justo pode não dar c
   - [VISE](https://github.com/letilav0/VISE) (testado com a 1.0.0 e a 1.1.0)
   - [Kerosene](https://github.com/ACDevkit/Kerosene) 0.15.0 (testado apenas no LarpMoreBetter)
 
+As duas versões funcionam no LarpMoreBetter 0.8 e 0.9. Na 0.9, use o Smart Trunk 1.1.1 ou mais novo.
+
 ## Instalação
 
 Instale apenas uma das duas versões.
 
 ### VISE
 
-Baixe `smart_trunk-1.1.0.zip` no [VISE Mods](https://vise.website/mod/smart-trunk) ou na [página de releases](https://github.com/jnsdias/smart-trunk/releases/latest).
+Baixe `smart_trunk-1.1.1.zip` no [VISE Mods](https://vise.website/mod/smart-trunk) ou na [página de releases](https://github.com/jnsdias/smart-trunk/releases/latest).
 
-**Manual:** extraia o zip na pasta onde fica a pasta `scripts` do VISE, para que o arquivo fique em `scripts/smart_trunk.luau`. No LarpMoreBetter, é a pasta `bin`.
+**Manual:** extraia o zip na pasta onde fica a pasta `scripts` do VISE, para que o arquivo fique em `scripts/smart_trunk.luau`. No LarpMoreBetter 0.8, é a pasta `bin`. No 0.9, pode ser a pasta principal, ao lado do `larp.exe`.
 
 **Com o VISE Manager:** instale pelo [VISE Mods](https://vise.website/mod/smart-trunk) para receber aviso de versões novas, ou arraste o zip para a página **Mods**.
 
@@ -52,7 +54,7 @@ Para desinstalar, apague `scripts/smart_trunk.luau`.
 
 ### Kerosene
 
-Baixe `SmartTrunk-Kerosene-1.1.0.zip` na [página de releases](https://github.com/jnsdias/smart-trunk/releases/latest) e extraia `SmartTrunk.asi` na sua pasta `mods`, ao lado do `Kerosene.asi`.
+Baixe `SmartTrunk-Kerosene-1.1.1.zip` na [página de releases](https://github.com/jnsdias/smart-trunk/releases/latest) e extraia `SmartTrunk.asi` na sua pasta `mods`, ao lado do `Kerosene.asi`.
 
 Para desinstalar, apague `SmartTrunk.asi`.
 
