@@ -15,14 +15,34 @@ Mod para GTA VI que organiza as bolsas de saque no porta-malas. Fique atrás do 
 - Nunca move saque de um carro para outro nem mexe nas bolsas que você carrega.
 - Em português se o jogo estiver em português. Senão, em inglês.
 
+## Quando ele organiza?
+
+Só quando o saque cabe em menos bolsas do que você tem:
+
+| Bolsas no porta-malas | Resultado |
+|---|---|
+| 30% + 40% | 1 bolsa |
+| 60% + 75% | Nada a organizar |
+| 75% + 75% + 50% | 2 bolsas |
+| 75% + 75% + 75% | Nada a organizar |
+| 75% + 75% + 75% + 75% | 3 bolsas |
+
+Os itens não podem ser divididos, então um encaixe muito justo pode não dar certo.
+
 ## Requisitos
 
 - GTA VI **1.0.2.1**
-- [VISE](https://github.com/letilav0/VISE) (testado com a 1.0.0)
+- Um destes carregadores de mods:
+  - [VISE](https://github.com/letilav0/VISE) (testado com a 1.0.0 e a 1.1.0)
+  - [Kerosene](https://github.com/ACDevkit/Kerosene) 0.15.0 (testado apenas no LarpMoreBetter)
 
 ## Instalação
 
-Baixe `smart_trunk-1.0.1.zip` no [VISE Mods](https://vise.website/mod/smart-trunk) ou na [página de releases](https://github.com/jnsdias/smart-trunk/releases/latest).
+Instale apenas uma das duas versões.
+
+### VISE
+
+Baixe `smart_trunk-1.1.0.zip` no [VISE Mods](https://vise.website/mod/smart-trunk) ou na [página de releases](https://github.com/jnsdias/smart-trunk/releases/latest).
 
 **Manual:** extraia o zip na pasta onde fica a pasta `scripts` do VISE, para que o arquivo fique em `scripts/smart_trunk.luau`. No LarpMoreBetter, é a pasta `bin`.
 
@@ -30,20 +50,26 @@ Baixe `smart_trunk-1.0.1.zip` no [VISE Mods](https://vise.website/mod/smart-trun
 
 Para desinstalar, apague `scripts/smart_trunk.luau`.
 
+### Kerosene
+
+Baixe `SmartTrunk-Kerosene-1.1.0.zip` na [página de releases](https://github.com/jnsdias/smart-trunk/releases/latest) e extraia `SmartTrunk.asi` na sua pasta `mods`, ao lado do `Kerosene.asi`.
+
+Para desinstalar, apague `SmartTrunk.asi`.
+
 ## Controles
 
 | Ação | Xbox | PlayStation | Teclado |
 |---|---|---|---|
 | Organizar o porta-malas à sua frente | **A** | **X** | **Shift** |
-| Ligar ou desligar o automático | Segure **RB** e toque duas vezes na **seta para baixo** | Segure **R1** e toque duas vezes na **seta para baixo** | No menu do VISE |
+| Ligar ou desligar o automático | Segure **RB** e toque duas vezes na **seta para baixo** | Segure **R1** e toque duas vezes na **seta para baixo** | No menu |
 
 ## Opções
 
-No menu do VISE, em **Extensions > Smart Trunk**:
+No menu do VISE, em **Extensions > Smart Trunk**, ou no menu do Kerosene, em **Addons > Smart Trunk**:
 
 | Opção | Padrão | |
 |---|---|---|
-| Organizar porta-malas automaticamente | Desligado | Organiza quando você guarda uma bolsa num porta-malas que já tem outra, e todos os porta-malas ao ligar |
+| Organizar porta-malas automaticamente | Desligado | Organiza todos os porta-malas ao ligar e ao iniciar o jogo, e um porta-malas sempre que você guarda uma bolsa nele |
 | Mostrar "Nada a organizar" | Ligado | Desligado: o aviso só aparece quando há algo para organizar |
 | Misturar tipos para liberar bolsa | Ligado | Desligado: tipos diferentes nunca são juntados |
 | Animação | Ligado | O personagem mexe nas bolsas se o porta-malas estiver aberto |
@@ -54,7 +80,8 @@ No menu do VISE, em **Extensions > Smart Trunk**:
 - Salve o jogo antes de usar pela primeira vez.
 - Em outras versões do jogo, o mod pode não reconhecer seus carros atuais. Nesse caso, entre no carro uma vez e guarde ou pegue uma bolsa uma vez para o aviso aparecer.
 - Saque de um tipo que o mod não conhece fica onde está.
-- Se algo der errado, os detalhes ficam em `vise.log`.
+- Se o aviso não aparecer atrás do carro depois de recarregar os addons do Kerosene, carregue o save de novo.
+- Se algo der errado, os detalhes ficam em `vise.log` (VISE) ou `ViceHook.log` (Kerosene).
 
 ## Créditos
 

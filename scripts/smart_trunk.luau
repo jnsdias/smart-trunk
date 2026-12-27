@@ -1,9 +1,9 @@
--- Smart Trunk 1.0.1 for VISE (Luau, GTA VI 1.0.2.1)
+-- Smart Trunk 1.1.0 for VISE (Luau, GTA VI 1.0.2.1)
 --
--- Put a stash bag into the trunk of your car and the loot in that trunk is packed into as few bags as possible.
--- Behind your car, trunk open or closed, A (Cross) tidies that trunk. The prompt is dark while there is
--- nothing to tidy.
--- Turning the automatic on does the same for all your trunks. Bags you carry are left alone.
+-- Behind your car, trunk open or closed, A (Cross) packs the loot in that trunk into as few bags as possible. The prompt
+-- is dark while there is nothing to tidy. Bags you carry are left alone.
+-- The automatic does the same for all your trunks when you turn it on and when the game starts, and for a trunk you put
+-- a bag into.
 --   Hold RB (R1) and tap D-pad down twice : turns the automatic on and off.
 --
 -- Install: copy smart_trunk.luau to VISE's "scripts" folder and lib/smart_trunk_core.luau to "scripts/lib".
@@ -54,7 +54,7 @@ local TEXTS = {
     ["en"] = {
         desc = "Packs the loot in your trunk into as few bags as possible.",
         auto = "Tidy trunk automatically",
-        auto_desc = "When you turn this on, and whenever you put a bag into a trunk that already holds one.",
+        auto_desc = "When you turn this on, when the game starts, and whenever you put a bag into a trunk that already holds one.",
         nothing = "Show \"Nothing to tidy\"",
         nothing_desc = "Off: the prompt at the trunk is only there when something can be tidied.",
         mix = "Mix kinds of loot to free a bag",
@@ -78,7 +78,7 @@ local TEXTS = {
     ["pt"] = {
         desc = "Junta o saque do porta-malas no menor número de bolsas possível.",
         auto = "Organizar porta-malas automaticamente",
-        auto_desc = "Ao ligar, e sempre que você guardar uma bolsa num porta-malas que já tem outra.",
+        auto_desc = "Ao ligar, ao iniciar o jogo e sempre que você guardar uma bolsa num porta-malas que já tem outra.",
         nothing = "Mostrar \"Nada a organizar\"",
         nothing_desc = "Desligado: o aviso no porta-malas só aparece quando há algo para organizar.",
         mix = "Misturar tipos para liberar bolsa",
@@ -1263,4 +1263,4 @@ if vise.on_unload then
         end
     end)
 end
-log("1.0.1 loaded")
+log("1.1.0 loaded")

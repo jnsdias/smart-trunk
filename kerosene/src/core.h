@@ -284,7 +284,7 @@ inline Plan plan(const std::vector<Bag>& bags, const std::set<Guid>* places, boo
     return out;
 }
 
-// ---- Watcher: notices that a bag was put into a trunk ---------------------------------------------------------------
+// ---- Watcher: notices a new trunk, and a bag put into one -----------------------------------------------------------
 
 class Watcher {
     struct Trunk {
@@ -295,7 +295,6 @@ class Watcher {
     using Trunks = std::map<Guid, Trunk>;
     std::map<Guid, std::set<Guid>> known;
     std::map<Guid, decltype(Trunk::parts)> pending;
-    bool started = false;
 
     static Trunks trunks(const std::vector<Bag>& bags) {
         Trunks out;
@@ -312,15 +311,13 @@ class Watcher {
     void remember(const Trunks& now) {
         for (auto& [place, ids] : known) ids.clear();  // an emptied trunk stays known, so the next bags in it count as new
         for (const auto& [place, t] : now) known[place] = t.ids;
-        started = true;
     }
 
 public:
-    // Forget everything: another save or another character. The next look only takes note of what is there.
+    // Forget everything: another save or another character. All trunks count as not seen yet.
     void reset() {
         known.clear();
         pending.clear();
-        started = false;
     }
     // Take the current state as given, without reacting to it.
     void accept(const std::vector<Bag>& bags) {
@@ -328,32 +325,30 @@ public:
         remember(trunks(bags));
     }
     // The trunks to tidy up. A trunk is reported once it looked the same twice in a row, so that nothing moves while
-    // bags are still being put in.
+    // bags are still being put in or a save is still loading.
     std::set<Guid> observe(const std::vector<Bag>& bags) {
         const Trunks now = trunks(bags);
         std::set<Guid> ready;
-        if (started) {
-            for (auto p = pending.begin(); p != pending.end();) {
-                const auto t = now.find(p->first);
-                if (t == now.end() || t->second.count < 2) {
-                    p = pending.erase(p);
-                } else if (t->second.parts == p->second) {
-                    ready.insert(p->first);
-                    p = pending.erase(p);
-                } else {
-                    p->second = t->second.parts;
-                    ++p;
+        for (auto p = pending.begin(); p != pending.end();) {
+            const auto t = now.find(p->first);
+            if (t == now.end() || t->second.count < 2) {
+                p = pending.erase(p);
+            } else if (t->second.parts == p->second) {
+                ready.insert(p->first);
+                p = pending.erase(p);
+            } else {
+                p->second = t->second.parts;
+                ++p;
+            }
+        }
+        for (const auto& [place, t] : now) {
+            const auto before = known.find(place);
+            if (t.count < 2 || ready.count(place)) continue;
+            for (const Guid& id : t.ids)
+                if (before == known.end() || !before->second.count(id)) {
+                    pending[place] = t.parts;
+                    break;
                 }
-            }
-            for (const auto& [place, t] : now) {
-                const auto before = known.find(place);
-                if (t.count < 2 || before == known.end() || ready.count(place)) continue;
-                for (const Guid& id : t.ids)
-                    if (!before->second.count(id)) {
-                        pending[place] = t.parts;
-                        break;
-                    }
-            }
         }
         remember(now);
         return ready;

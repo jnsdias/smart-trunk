@@ -311,14 +311,14 @@ function Core.plan(bags, places, apart)
 end
 
 -- ---------------------------------------------------------------------------------------------------------------------
--- Watcher: notices that a bag was put into a trunk.
+-- Watcher: notices a trunk it has not seen yet, and that a bag was put into one.
 -- ---------------------------------------------------------------------------------------------------------------------
 
 local Watcher = {}
 Watcher.__index = Watcher
 
 function Core.new_watcher()
-    return setmetatable({ known = {}, pending = {}, started = false }, Watcher)
+    return setmetatable({ known = {}, pending = {} }, Watcher)
 end
 
 local function trunks(bags)
@@ -341,9 +341,9 @@ local function trunks(bags)
     return out
 end
 
--- Forget everything: another save or another character. The next look only takes note of what is there.
+-- Forget everything: another save or another character. All trunks count as not seen yet.
 function Watcher:reset()
-    self.known, self.pending, self.started = {}, {}, false
+    self.known, self.pending = {}, {}
 end
 
 -- Take the current state as given, without reacting to it.
@@ -359,17 +359,12 @@ function Watcher:_remember(now)
     for place, t in pairs(now) do
         self.known[place] = t.ids
     end
-    self.started = true
 end
 
 -- Returns a set of trunks to tidy up, or nil. A trunk is reported once it looked the same twice in a row, so that
--- nothing moves while bags are still being put in.
+-- nothing moves while bags are still being put in or a save is still loading.
 function Watcher:observe(bags)
     local now = trunks(bags)
-    if not self.started then
-        self:_remember(now)
-        return nil
-    end
     local ready = nil
     for place, signature in pairs(self.pending) do
         local t = now[place]
@@ -384,8 +379,8 @@ function Watcher:observe(bags)
         end
     end
     for place, t in pairs(now) do
-        local before = self.known[place]
-        if t.count > 1 and before and not (ready and ready[place]) then
+        local before = self.known[place] or {}
+        if t.count > 1 and not (ready and ready[place]) then
             for id in pairs(t.ids) do
                 if not before[id] then
                     self.pending[place] = t.signature

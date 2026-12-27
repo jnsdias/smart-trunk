@@ -340,6 +340,17 @@ int main(int, char** args) {
         game.everything_off(nullptr, nullptr);
         CHECK(game.rows[0].value == 0);
     });
+    test("the automatic, left on, tidies when the game starts", [] {
+        std::ofstream(folder + "options.txt") << "auto=1\n";
+        bag(trunk, {{COKE, 1}}), bag(trunk, {{COKE, 1}});
+        game.ped.y = -50;
+        load();
+        CHECK(game.rows[0].value == 1);
+        run_for(12);
+        CHECK(bags_in(trunk) == 1 && units(COKE) == 4 && game.transfers == 1);
+        run_for(12);
+        CHECK(game.transfers == 1);
+    });
     test("RB and D-pad down twice, not while Kerosene's menu is open", [] {
         load();
         const auto tap = [] { game.pad.buttons = KEROSENE_PAD_RB | KEROSENE_PAD_DOWN, game.pad.pressed = KEROSENE_PAD_DOWN, game.tick(nullptr, 0.05),

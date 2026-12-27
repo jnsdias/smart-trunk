@@ -8,7 +8,7 @@ struct Texts {
 
 inline constexpr Texts ENGLISH = {
     "Tidy trunk automatically",
-    "When you turn this on, and whenever you put a bag into a trunk that already holds one.",
+    "When you turn this on, when the game starts, and whenever you put a bag into a trunk that already holds one.",
     "Show \"Nothing to tidy\"",
     "Off: the prompt at the trunk is only there when something can be tidied.",
     "Mix kinds of loot to free a bag",
@@ -31,7 +31,7 @@ inline constexpr Texts ENGLISH = {
 
 inline constexpr Texts PORTUGUESE = {
     "Organizar porta-malas automaticamente",
-    "Ao ligar, e sempre que você guardar uma bolsa num porta-malas que já tem outra.",
+    "Ao ligar, ao iniciar o jogo e sempre que você guardar uma bolsa num porta-malas que já tem outra.",
     "Mostrar \"Nada a organizar\"",
     "Desligado: o aviso no porta-malas só aparece quando há algo para organizar.",
     "Misturar tipos para liberar bolsa",

@@ -1,8 +1,8 @@
 // Smart Trunk for Kerosene (GTA VI 1.0.2.1): the addon version of scripts/smart_trunk.luau.
 //
 // Behind your car, trunk open or closed, A (Cross) packs the loot in that trunk into as few bags as possible. The prompt
-// is dark while there is nothing to tidy. With the automatic on, a trunk is tidied when you put a bag into it. Bags you
-// carry are left alone.
+// is dark while there is nothing to tidy. The automatic does the same for all your trunks when you turn it on and
+// when the game starts, and for a trunk you put a bag into. Bags you carry are left alone.
 //
 // Idea: Jonas. Inventory code adapted from Merge Da Bags 1.0.4 by NaveeleaL (MIT), which credits Maxello1's Stash Bag
 // addon and Kerosene's inventory.cpp (github.com/ACDevkit/Kerosene, MIT) for the layout of the inventory. See LICENSE.
