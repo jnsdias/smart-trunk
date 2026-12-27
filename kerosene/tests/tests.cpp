@@ -221,6 +221,15 @@ void poke(uint64_t at, const void* data, size_t size) {
     memcpy(region->second.data() + (at - region->first), data, size);
 }
 void poke64(uint64_t at, uint64_t v) { poke(at, &v, 8); }
+// The game's table of the current cars: key, key again with the top bit, card
+void card_table(uint64_t at, std::vector<uint64_t> list) {
+    const uint32_t n = uint32_t(list.size());
+    poke(at + 8, &n, 4), poke(at + 12, &n, 4);
+    for (uint32_t i = 0; i < n; ++i) {
+        const uint64_t entry = at + TABLE_FIRST + i * TABLE_ENTRY;
+        poke64(entry, 0x1000 + i), poke64(entry + 8, 0x80001000 + i), poke64(entry + TABLE_CARD, list[i]);
+    }
+}
 
 int bag(int where, std::vector<std::pair<uint32_t, int64_t>> loot) {
     const int b = game.add(where, BAG);
@@ -245,8 +254,8 @@ void world() {
     game.memory[0x20000] = std::vector<uint8_t>(0x2000);
     const uint32_t at = 0x80, magic = 0x4550;
     poke(BASE, "MZ", 2), poke(BASE + 0x3C, &at, 4), poke(BASE + at, &magic, 4), poke(BASE + at + 8, &IMAGE_TIME, 4), poke(BASE + at + 0x50, &IMAGE_SIZE, 4);
-    poke64(BASE + CARDS_AT, 0x20000), poke64(0x20000 + 0x28, 0x20100), poke64(0x20100 + 0x60, 0x20200), poke64(0x20200 + 0x8, 0x20300);
-    poke64(0x20300 + 0x10, 0x20C00), poke64(0x20300 + 0x18, 0x99999998);
+    poke64(BASE + CARDS_AT, 0x20000), poke64(0x20000 + 0x28, 0x20100), poke64(0x20100 + 0x58, 0x20200), poke64(0x20200 + 0x18, 0x20280), poke64(0x20280 + 0x10, 0x20300);
+    card_table(0x20300, {0x99999998, 0x20C00, 0});
     const Guid id = guid_of(car);
     poke(0x20C00 + CARD_CAR, &id, 16), poke(0x20C00 + CARD_HANDLE, &CAR, 16);
 }
@@ -460,6 +469,19 @@ int main(int, char** args) {
         CHECK(prompt() == "");
         option(0, 1), run_for(6);
         CHECK(bags_in(trunk) == 1);
+    });
+    test("the game moves the table of cars when it grows", [] {
+        bag(trunk, {{COKE, 1}}), bag(trunk, {{COKE, 1}});
+        load(), run_for(4);
+        CHECK(!prompt().empty());
+        const std::vector<uint8_t> other(0x80, 0x34);
+        poke(0x20300, other.data(), other.size());  // the old place is used for something else
+        run_for(4);
+        CHECK(prompt().empty());
+        card_table(0x21000, {0x99999998, 0, 0, 0, 0x20C00});
+        poke64(0x20280 + 0x10, 0x21000);
+        run_for(4);
+        CHECK(!prompt().empty());
     });
     test("loading: the game drops the prompt, then it is back", [] {
         bag(trunk, {{COKE, 3}}), bag(trunk, {{COKE, 2}});

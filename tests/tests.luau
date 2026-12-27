@@ -576,8 +576,15 @@ local function with_cards(opts) -- the game's memory with a list of two cards
     if not opts.searching then g.store.image = string.format("%X", IMAGE) end
     g.memory[IMAGE] = 0x5A4D; g.memory[IMAGE + 0x3C] = 0x78
     g.memory[IMAGE + 0x78] = 0x4550; g.memory[IMAGE + 0x80] = opts.time or 0x6AF783D4; g.memory[IMAGE + 0xC8] = opts.size or 0xB06D000
-    put(g, IMAGE + 0x98C17E0, 0x283C0D570); put(g, 0x283C0D598, 0x283D00000); put(g, 0x283D00060, 0x283D10000); put(g, 0x283D10008, 0x283DF7000)
-    put(g, 0x283DF71C0, 0x283F64338); put(g, 0x283DF71D8, 0x283F64D38); put(g, 0x283DF7000, 0x283FFFFF8)
+    put(g, IMAGE + 0x98C17E0, 0x283C0D570); put(g, 0x283C0D598, 0x283D00000); put(g, 0x283D00058, 0x283D10000); put(g, 0x283D10018, 0x283D20000)
+    function g.table_at(at, list) -- key, key again with the top bit, card
+        put(g, 0x283D20010, at); g.memory[at + 8] = #list; g.memory[at + 12] = #list
+        for i, card in ipairs(list) do
+            local entry = at + 0x28 + (i - 1) * 0x18
+            g.memory[entry] = 0x1000 + i; g.memory[entry + 8] = 0x80001000 + i; put(g, entry + 0x10, card)
+        end
+    end
+    g.table_at(0x283DF74B0, { 0x283F64338, 0x283F64D38, 0x283FFFFF8 })
     function g.card(n, node, name)
         local at = 0x283F64338 + (n - 1) * 0xA00
         g.memory[at + 0xB8] = 0x80000000; g.memory[at + 0xBC] = 0; g.memory[at + 0xC0] = node.id; g.memory[at + 0xC4] = 0
@@ -599,6 +606,37 @@ test("cards: the right trunk at once, never sat in, nothing learned before", fun
     g.press = true; g.run(15); eq(#g.trunk.kids, 1); eq(#her_trunk.kids, 1)
     g.at = { [a] = 50 }; g.run(3); eq(g.prompt.bright, false, "hers, one bag")
     g.at = { [a] = 50, [b] = 50 }; g.car = "stranger"; g.run(5); eq(g.prompt, nil, "a stranger's car, although used last")
+end)
+
+test("cards: the game moves the table when it grows", function()
+    local g = with_cards(); g.at = {}
+    two_bags(g, g.trunk); g.card(1, g.trunk.parent, "mine"); g.run(4); eq(g.prompt and g.prompt.bright, true, "small table")
+    for at = 0x283DF74B0, 0x283DF7530, 4 do g.memory[at] = 0x1234 end -- the old place is used for something else
+    g.table_at(0x284148530, { 0x283FFFFF8, 0, 0x283F64D38, 0, 0x283F64338 })
+    g.run(4); eq(g.prompt and g.prompt.bright, true, "bigger, elsewhere, the fifth entry"); g.press = true; g.run(15); eq(#g.trunk.kids, 1)
+end)
+
+test("cards: something else where the table was falls back to the cars used, and back again", function()
+    local g = with_cards({ store = { auto = false, cars = {} } }); g.at = {}
+    g.store.cars["model car"] = id(g.trunk)
+    two_bags(g, g.trunk); g.card(1, g.trunk.parent, "mine"); g.car = "car"; g.run(4); assert(g.prompt)
+    for _, size in ipairs({ 0, 3, 5000 }) do
+        put(g, 0x283D20010, 0x283E00000)
+        for at = 0x283E00000, 0x283E00100, 4 do g.memory[at] = 0x7F001234 + at % 4096 end
+        g.memory[0x283E00008] = size; g.memory[0x283E0000C] = size
+        g.run(3); eq(g.prompt, nil, "not sure yet"); g.run(80); eq(g.prompt and g.prompt.bright, true, "the car used")
+        put(g, 0x283D20010, 0x283DF74B0); g.run(4); eq(g.prompt and g.prompt.bright, true, "the cards again")
+    end
+end)
+
+test("a mission's things in a trunk with more places than usual stay where they are", function()
+    local g = with_cards(); g.at = {}
+    local hunted = {}
+    for i = 1, 6 do hunted[i] = g.bag(g.trunk, { { 0x12345670 + i, 1 } }) end
+    two_bags(g, g.trunk); g.card(1, g.trunk.parent, "mine")
+    g.run(4); eq(g.prompt and g.prompt.bright, true); g.press = true; g.run(20)
+    eq(#g.trunk.kids, 7, "only the two bags of loot became one")
+    for i, bag in ipairs(hunted) do eq(#bag.kids, 1); eq(bag.kids[1].item, 0x12345670 + i); eq(bag.kids[1].q, 1) end
 end)
 
 test("cards: a car called with the app, empty trunk", function()
@@ -668,15 +706,15 @@ end)
 
 test("cards: a long stay in the menu", function()
     local g = with_cards(); g.at = {}
-    put(g, 0x283D00060, 0); two_bags(g, g.trunk); g.card(1, g.trunk.parent, "mine")
-    g.run(300); eq(g.prompt, nil); put(g, 0x283D00060, 0x283D10000); g.run(6); eq(g.prompt and g.prompt.bright, true)
+    put(g, 0x283D00058, 0); two_bags(g, g.trunk); g.card(1, g.trunk.parent, "mine")
+    g.run(300); eq(g.prompt, nil); put(g, 0x283D00058, 0x283D10000); g.run(6); eq(g.prompt and g.prompt.bright, true)
 end)
 
 test("cards: other version or broken way falls back to the cars used, without an error", function()
     for _, broken in ipairs({ "time", "way" }) do
         local g = with_cards({ time = broken == "time" and 1 or nil, store = { auto = false, cars = {} } })
         g.store.cars["model car"] = id(g.trunk)
-        if broken == "way" then put(g, 0x283D00060, 0) end
+        if broken == "way" then put(g, 0x283D00058, 0) end
         two_bags(g, g.trunk); g.car = "car"; g.run(3); eq(g.prompt, nil, "not yet")
         g.run(400); eq(g.prompt and g.prompt.bright, true, broken); eq(#g.notices, 0)
     end

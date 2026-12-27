@@ -20,7 +20,7 @@
 
 #define ADDON_ID "io.github.jnsdias.smart-trunk"
 #define ADDON_NAME "Smart Trunk"
-#define ADDON_VERSION "1.1.1"
+#define ADDON_VERSION "1.1.2"
 
 using core::Bag;
 using core::Guid;
@@ -639,7 +639,10 @@ void gesture_update(double dt) {
 
 constexpr uint32_t IMAGE_SIZE = 0xB06D000, IMAGE_TIME = 0x6AF783D4;  // of 1.0.2.1
 constexpr uint32_t IMAGE_EXTRA = 0x4000000;  // launchers that convert the game (LMB 0.9) add sections behind its own
-constexpr uint64_t CARDS_AT = 0x98C17E0, CARDS_WAY[] = {0x28, 0x60, 0x8};
+constexpr uint64_t CARDS_AT = 0x98C17E0, CARDS_WAY[] = {0x28, 0x58, 0x18, 0x10};
+// The way ends at a table: its size and room at 0x08 (32 bit each), then entries of a key, the key again with another
+// top bit, and the card. The game moves the table when it grows.
+constexpr uint32_t TABLE_FIRST = 0x28, TABLE_ENTRY = 0x18, TABLE_CARD = 0x10, TABLE_MOST = 64;
 constexpr int CARD_CAR = 0xB8, CARD_HANDLE = 0xF8;
 constexpr int CARDS_PER_TICK = 16;
 
@@ -670,6 +673,27 @@ bool is_image(uint64_t address) {
     return false;
 }
 
+bool table_of_cards(uint64_t address, std::vector<uint64_t>& list) {
+    uint32_t head[4];
+    if (!read(address, head, sizeof head)) return false;
+    const uint32_t n = std::max(head[2], head[3]);
+    if (n == 0 || n > TABLE_MOST) return false;
+    std::vector<uint8_t> b(TABLE_FIRST + n * TABLE_ENTRY);
+    if (!read(address, b.data(), b.size())) return false;
+    int keys = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+        const uint8_t* entry = b.data() + TABLE_FIRST + i * TABLE_ENTRY;
+        uint32_t key, again;
+        uint64_t card;
+        memcpy(&key, entry, 4), memcpy(&again, entry + 8, 4), memcpy(&card, entry + TABLE_CARD, 8);
+        if ((key & 0x7FFFFFFF) == 0 || (key & 0x7FFFFFFF) != (again & 0x7FFFFFFF)) continue;
+        ++keys;
+        if (card >= 0x10000 && card < 1ull << 47 && card % 8 == 0 && std::find(list.begin(), list.end(), card) == list.end())
+            list.push_back(card);
+    }
+    return keys > 0;
+}
+
 void read_cards(double dt) {
     reader.wait -= dt;
     if (reader.dead || reader.wait > 0) return;
@@ -682,17 +706,14 @@ void read_cards(double dt) {
         }
     }
     if (reader.todo.empty()) {
-        uint64_t p = 0, list[0x100];
+        uint64_t p = 0;
         bool ok = read(reader.base + CARDS_AT, &p, 8);
         for (uint64_t way : CARDS_WAY) ok = ok && p && read(p + way, &p, 8);
-        if (!ok || !p || !read(p, list, sizeof list)) {  // also while a save is loading
+        if (!ok || !p || !table_of_cards(p, reader.todo)) {  // also while a save is loading
             g->cards.clear();
             reader.wait = 1;
             return;
         }
-        for (uint64_t card : list)
-            if (card >= 0x10000 && card < 1ull << 47 && card % 8 == 0 && std::find(reader.todo.begin(), reader.todo.end(), card) == reader.todo.end())
-                reader.todo.push_back(card);
         reader.found.clear();
     }
     for (int i = 0; i < CARDS_PER_TICK && !reader.todo.empty(); ++i) {

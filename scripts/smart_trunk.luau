@@ -1,4 +1,4 @@
--- Smart Trunk 1.1.1 for VISE (Luau, GTA VI 1.0.2.1)
+-- Smart Trunk 1.1.2 for VISE (Luau, GTA VI 1.0.2.1)
 --
 -- Behind your car, trunk open or closed, A (Cross) packs the loot in that trunk into as few bags as possible. The prompt
 -- is dark while there is nothing to tidy. Bags you carry are left alone.
@@ -727,7 +727,10 @@ local IMAGE_SIZE, IMAGE_TIME = 0xB06D000, 0x6AF783D4 -- of 1.0.2.1
 local IMAGE_EXTRA = 0x4000000 -- launchers that convert the game (LMB 0.9) add sections behind its own
 -- Windows puts the image anywhere in this range, on a multiple of 64 KB, usually the same until Windows is restarted.
 local LOW, HIGH, STRIDE = 0x7FF000000000, 0x800000000000, 0xB000000 -- a stride is a bit less than the image
-local CARDS_AT, CARDS_WAY = 0x98C17E0, { 0x28, 0x60, 0x8 }
+local CARDS_AT, CARDS_WAY = 0x98C17E0, { 0x28, 0x58, 0x18, 0x10 }
+-- The way ends at a table: its size and room at 0x08 (32 bit each), then entries of a key, the key again with another
+-- top bit, and the card. The game moves the table when it grows.
+local TABLE_FIRST, TABLE_ENTRY, TABLE_CARD, TABLE_MOST = 0x28, 0x18, 0x10, 64
 local CARD_CAR, CARD_HANDLE = 0xB8, 0xF8
 local READS = 3 -- per tick, one takes about 0.2 ms
 local reader = { step = "saved", wait = 0, broken = 0 }
@@ -759,6 +762,38 @@ end
 local function cards_failed(why)
     cards = false
     log("current cars cannot be read, " .. why .. ": going by the cars used")
+end
+
+-- Nothing sensible there, also while a save is loading
+local function no_cards(r)
+    r.i, r.step, r.wait = nil, "way", 1
+    r.broken += 1
+    cards = cards and {} or cards
+    if r.broken == 60 then -- tried again all the same: the player may just be in the menu
+        cards_failed("not where they were")
+    end
+end
+
+local function table_of_cards(address)
+    local head = read(address, 0x10)
+    local n = head and math.max(buffer.readu32(head, 8), buffer.readu32(head, 12)) or 0
+    local b = n > 0 and n <= TABLE_MOST and read(address, TABLE_FIRST + n * TABLE_ENTRY)
+    if not b then
+        return nil
+    end
+    local list, keys = {}, 0
+    for i = 0, n - 1 do
+        local at = TABLE_FIRST + i * TABLE_ENTRY
+        local key = bit32.band(buffer.readu32(b, at), 0x7FFFFFFF)
+        if key ~= 0 and key == bit32.band(buffer.readu32(b, at + 8), 0x7FFFFFFF) then
+            keys += 1
+            local card = u64(b, at + TABLE_CARD)
+            if card >= 0x10000 and card < 2 ^ 47 and card % 8 == 0 and not table.find(list, card) then
+                table.insert(list, card)
+            end
+        end
+    end
+    return keys > 0 and list or nil
 end
 
 local function read_cards_step()
@@ -799,24 +834,17 @@ local function read_cards_step()
         r.i = (r.i or 0) + 1
         local b = read(r.i == 1 and r.base + CARDS_AT or r.p + CARDS_WAY[r.i - 1], 8)
         r.p = b and u64(b, 0) or 0
-        if r.p == 0 then -- also while a save is loading
-            r.i, r.wait = nil, 1
-            r.broken += 1
-            cards = cards and {} or cards
-            if r.broken == 60 then -- tried again all the same: the player may just be in the menu
-                cards_failed("not where they were")
-            end
+        if r.p == 0 then
+            no_cards(r)
         elseif r.i > #CARDS_WAY then
             r.i, r.step = nil, "list"
         end
     elseif r.step == "list" then
-        local b = read(r.p, 0x800)
-        r.todo, r.found, r.step = {}, {}, "cards"
-        for at = 0, b and 0x7F8 or -1, 8 do
-            local card = u64(b, at)
-            if card >= 0x10000 and card < 2 ^ 47 and card % 8 == 0 and not table.find(r.todo, card) then
-                table.insert(r.todo, card)
-            end
+        local list = table_of_cards(r.p)
+        if list then
+            r.todo, r.found, r.step = list, {}, "cards"
+        else
+            no_cards(r)
         end
     else
         local card = table.remove(r.todo)
@@ -1267,4 +1295,4 @@ if vise.on_unload then
         end
     end)
 end
-log("1.1.1 loaded")
+log("1.1.2 loaded")
