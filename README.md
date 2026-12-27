@@ -56,6 +56,8 @@ To uninstall, delete `scripts/smart_trunk.luau`.
 
 Download `SmartTrunk-Kerosene-1.1.2.zip` from the [releases page](https://github.com/jnsdias/smart-trunk/releases/latest) and extract `SmartTrunk.asi` into your `mods` folder, next to `Kerosene.asi`.
 
+**In the game:** install it from the [Kerosene Workshop](https://kerosene.gg/workshop/addons/smart-trunk/) (**Main Menu > Workshop**), which also keeps it up to date.
+
 To uninstall, delete `SmartTrunk.asi`.
 
 ## Controls
