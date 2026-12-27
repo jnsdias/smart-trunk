@@ -22,11 +22,11 @@ Mod para GTA VI que organiza as bolsas de saque no porta-malas. Fique atrás do 
 
 ## Instalação
 
-Baixe `smart_trunk-1.0.1.zip` na página de releases.
+Baixe `smart_trunk-1.0.1.zip` no [VISE Mods](https://vise.website/mod/smart-trunk) ou na [página de releases](https://github.com/jnsdias/smart-trunk/releases/latest).
 
 **Manual:** extraia o zip na pasta onde fica a pasta `scripts` do VISE, para que o arquivo fique em `scripts/smart_trunk.luau`. No LarpMoreBetter, é a pasta `bin`.
 
-**Com o VISE Manager:** arraste o zip para a página **Mods**.
+**Com o VISE Manager:** instale pelo [VISE Mods](https://vise.website/mod/smart-trunk) para receber aviso de versões novas, ou arraste o zip para a página **Mods**.
 
 Para desinstalar, apague `scripts/smart_trunk.luau`.
 

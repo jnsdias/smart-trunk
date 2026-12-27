@@ -22,11 +22,11 @@ A GTA VI mod that tidies the loot bags in your car's trunk. Stand behind the car
 
 ## Installation
 
-Download `smart_trunk-1.0.1.zip` from the releases page.
+Download `smart_trunk-1.0.1.zip` from [VISE Mods](https://vise.website/mod/smart-trunk) or the [releases page](https://github.com/jnsdias/smart-trunk/releases/latest).
 
 **By hand:** extract the zip into the folder that holds VISE's `scripts` folder, so that you get `scripts/smart_trunk.luau`. In LarpMoreBetter that is the `bin` folder.
 
-**With VISE Manager:** drag the zip into the **Mods** page.
+**With VISE Manager:** install it from [VISE Mods](https://vise.website/mod/smart-trunk) to be told about new versions, or drag the zip into the **Mods** page.
 
 To uninstall, delete `scripts/smart_trunk.luau`.
 
