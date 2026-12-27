@@ -77,8 +77,11 @@ end)
 
 test("unknown loot stays, single bags and other places are left alone", function()
     local bags = { bag("a", { { GOLD, 1 }, { COKE, 1 } }), bag("b", { { COKE, 2 } }), bag("c", { { COKE, 1 } }, "U"), bag("d", { { GOLD, 2 } }, "V") }
+    eq(#Core.plan(bags).moves, 0, "the unknown loot keeps its bag, so none is freed"); eq(Core.plan(bags).unknown, "Gold")
+    table.insert(bags, bag("e", { { COKE, 1 } }))
     local p = Core.plan(bags)
-    eq(#p.moves, 1); eq(p.moves[1].from.id, "a"); eq(p.unknown, "Gold")
+    eq(p.freed, 1); eq(p.unknown, "Gold")
+    for _, m in ipairs(p.moves) do assert(m.loot.item ~= GOLD, "unknown loot moved") end
     eq(Core.plan({ bags[3], bags[4] }).unknown, nil, "unknown loot without a second bag")
     eq(#Core.plan(bags, { U = true }).moves, 0, "only the places asked for")
 end)
@@ -109,21 +112,10 @@ test("kinds are not mixed if no bag is freed by it, but are if one is", function
     eq(Core.plan(bags).freed, 1)
 end)
 
-test("a mixed bag is sorted out", function()
-    local bags = { bag("notes", { { M1, 12 } }), bag("coke", { { COKE, 6 } }), bag("mixed", { { M1, 8 }, { COKE, 4 } }) }
-    local p = Core.plan(bags) -- 60 % + 75 % + 90 %, three bags are needed
-    apply(bags, p.moves)
-    for id, kinds in pairs(contents(bags, p.moves)) do
-        assert(not ((kinds.money or 0) > 0 and (kinds.narcotics or 0) > 0), id .. " is mixed")
-    end
-    local b2 = {}
-    for id, kinds in pairs(contents(bags, p.moves)) do
-        local loot = {}
-        if (kinds.money or 0) > 0 then table.insert(loot, { M1, kinds.money }) end
-        if (kinds.narcotics or 0) > 0 then table.insert(loot, { COKE, kinds.narcotics }) end
-        table.insert(b2, bag(id, loot))
-    end
-    eq(#Core.plan(b2).moves, 0, "settles")
+test("nothing is moved if that frees no bag", function()
+    eq(#Core.plan({ bag("a", { { M1, 12 } }), bag("b", { { M1, 15 } }) }).moves, 0, "60 % + 75 %, one kind")
+    eq(#Core.plan({ bag("notes", { { M1, 12 } }), bag("coke", { { COKE, 6 } }), bag("mixed", { { M1, 8 }, { COKE, 4 } }) }).moves, 0, "a mixed bag")
+    eq(Core.plan({ bag("a", { { M1, 12 } }), bag("b", { { M1, 8 } }) }).freed, 1, "60 % + 40 %")
 end)
 
 test("the real trunk of 25 December: still 2 bags freed, notes and narcotics apart", function()

@@ -10,7 +10,7 @@ Mod para GTA VI que organiza as bolsas de saque no porta-malas. Fique atrás do 
 
 - Sem capacidade extra e sem itens grátis: só organiza o que você já tem.
 - Funciona no carro atual dos dois personagens, com o porta-malas aberto ou fechado.
-- **Organizar bolsas** acende quando dá para liberar uma bolsa. Quando não dá, o aviso fica apagado e diz **Nada a organizar**.
+- **Organizar bolsas** acende quando dá para liberar uma bolsa. Quando não dá, o aviso fica apagado, diz **Nada a organizar**, e nada é movido.
 - Notas, narcóticos e joias ficam separados, a não ser que misturar libere uma bolsa.
 - Nunca move saque de um carro para outro nem mexe nas bolsas que você carrega.
 - Em português se o jogo estiver em português. Senão, em inglês.
@@ -22,7 +22,7 @@ Mod para GTA VI que organiza as bolsas de saque no porta-malas. Fique atrás do 
 
 ## Instalação
 
-Baixe `smart_trunk-1.0.0.zip` na página de releases.
+Baixe `smart_trunk-1.0.1.zip` na página de releases.
 
 **Manual:** extraia o zip na pasta onde fica a pasta `scripts` do VISE, para que o arquivo fique em `scripts/smart_trunk.luau`. No LarpMoreBetter, é a pasta `bin`.
 
@@ -32,10 +32,10 @@ Para desinstalar, apague `scripts/smart_trunk.luau`.
 
 ## Controles
 
-| Ação | Xbox | PlayStation |
-|---|---|---|
-| Organizar o porta-malas à sua frente | **A** | **X** |
-| Ligar ou desligar o automático | Segure **RB** e toque duas vezes na **seta para baixo** | Segure **R1** e toque duas vezes na **seta para baixo** |
+| Ação | Xbox | PlayStation | Teclado |
+|---|---|---|---|
+| Organizar o porta-malas à sua frente | **A** | **X** | **Shift** |
+| Ligar ou desligar o automático | Segure **RB** e toque duas vezes na **seta para baixo** | Segure **R1** e toque duas vezes na **seta para baixo** | No menu do VISE |
 
 ## Opções
 

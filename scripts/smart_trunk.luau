@@ -1,4 +1,4 @@
--- Smart Trunk 1.0.0 for VISE (Luau, GTA VI 1.0.2.1)
+-- Smart Trunk 1.0.1 for VISE (Luau, GTA VI 1.0.2.1)
 --
 -- Put a stash bag into the trunk of your car and the loot in that trunk is packed into as few bags as possible.
 -- Behind your car, trunk open or closed, A (Cross) tidies that trunk. The prompt is dark while there is
@@ -1263,4 +1263,4 @@ if vise.on_unload then
         end
     end)
 end
-log("1.0.0 loaded")
+log("1.0.1 loaded")

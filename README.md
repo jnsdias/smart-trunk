@@ -10,7 +10,7 @@ A GTA VI mod that tidies the loot bags in your car's trunk. Stand behind the car
 
 - No extra capacity and no free items: it only tidies what you already have.
 - Works on the current car of both characters, with the trunk open or closed.
-- **Tidy bags** lights up when a bag can be freed. Otherwise the prompt is dark and says **Nothing to tidy**.
+- **Tidy bags** lights up when a bag can be freed. Otherwise the prompt is dark, says **Nothing to tidy**, and nothing is moved.
 - Money, narcotics and jewelry stay apart, unless mixing them frees a bag.
 - Never moves loot between cars and never touches the bags you carry.
 - English, or Portuguese if the game is in Portuguese.
@@ -22,7 +22,7 @@ A GTA VI mod that tidies the loot bags in your car's trunk. Stand behind the car
 
 ## Installation
 
-Download `smart_trunk-1.0.0.zip` from the releases page.
+Download `smart_trunk-1.0.1.zip` from the releases page.
 
 **By hand:** extract the zip into the folder that holds VISE's `scripts` folder, so that you get `scripts/smart_trunk.luau`. In LarpMoreBetter that is the `bin` folder.
 
@@ -32,10 +32,10 @@ To uninstall, delete `scripts/smart_trunk.luau`.
 
 ## Controls
 
-| Action | Xbox | PlayStation |
-|---|---|---|
-| Tidy the trunk you stand behind | **A** | **Cross** |
-| Automatic mode on or off | Hold **RB**, tap **D-pad down** twice | Hold **R1**, tap **D-pad down** twice |
+| Action | Xbox | PlayStation | Keyboard |
+|---|---|---|---|
+| Tidy the trunk you stand behind | **A** | **Cross** | **Shift** |
+| Automatic mode on or off | Hold **RB**, tap **D-pad down** twice | Hold **R1**, tap **D-pad down** twice | In the VISE menu |
 
 ## Options
 

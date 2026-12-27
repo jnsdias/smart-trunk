@@ -270,7 +270,8 @@ local function plan_group(group, apart)
             table.insert(orders, order)
         end
     end
-    local best = result_of(new_state(group, false), {}) -- leaving everything as it is
+    local as_is = result_of(new_state(group, false), {})
+    local best = as_is
     for _, order in ipairs(orders) do
         for _, backwards in ipairs({ true, false }) do
             for _, big_first in ipairs({ false, true }) do
@@ -283,11 +284,11 @@ local function plan_group(group, apart)
             end
         end
     end
-    return best
+    return best.freed > as_is.freed and best or as_is -- loot is only moved if that frees a bag
 end
 
 -- Moves for all places, or only for those in `places` (a set). With `apart`, no kind is put to another one. First as few bags as
--- possible, then as little mixing of kinds as possible, then full bags. No moves if that improves nothing.
+-- possible, then as little mixing of kinds as possible, then full bags. No moves if no bag is freed.
 -- Returns { moves, freed, unknown = name of loot that was left alone or nil, pairs = two bags in one place }
 function Core.plan(bags, places, apart)
     local out = { moves = {}, freed = 0, unknown = nil, pairs = false }
