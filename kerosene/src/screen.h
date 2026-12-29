@@ -19,10 +19,13 @@ struct Row {  // several records of the same loot are one row
     std::vector<core::Stack> parts;
     double worth = 0;
 };
-struct Shown {  // a bag
+struct Shown {  // a bag, or an animal of a hunt: no rows then
     Bag bag;
     std::vector<Row> rows;
     double worth = 0;
+    bool other = false;  // an animal
+    uint32_t item = 0;   // 0: it has none (yet)
+    Guid body;           // the handle of the animal itself, empty if it was not found
 };
 struct Room {  // for taking: at most, how many fit into the carried bags, how many into one new bag, no new one possible
     int64_t most = 0, carried = 0, one = 0;
@@ -31,13 +34,13 @@ struct Room {  // for taking: at most, how many fit into the carried bags, how m
 
 struct Host {
     std::function<std::vector<Shown>()> bags;
-    std::function<std::string(uint32_t)> name;
+    std::function<std::string(uint32_t)> name, animal;
     std::function<double(uint32_t)> price;  // 0: not known
     std::function<bool()> can_tidy, has_space;
     std::function<std::pair<int, int>()> carried;  // bags with loot only, all
     std::function<Room(const Row&)> take_room;
     std::function<void()> tidy, store;
-    std::function<void(const Shown&)> take_bag;
+    std::function<void(const Shown&)> take_bag, take_other;
     std::function<void(const Row&, const Shown&, int64_t)> take;
     std::function<void(const Row&, const Shown& from, const Shown& to, int64_t)> move;
 };
@@ -233,6 +236,9 @@ public:
             if (back) return false;
             if (pressed(EXTRA) && host.can_tidy()) {
                 busy = true, host.tidy();
+            } else if (pressed(ALT) && any && bags[bag].other) {
+                host.take_other(bags[bag]);
+                return false;
             } else if (pressed(ALT) && any && can_take(bags[bag])) {
                 busy = true, host.take_bag(bags[bag]);
             } else if (pressed(TAB_RIGHT) && own > 0) {
@@ -301,7 +307,7 @@ private:
         places[0].room = host.take_room(loot);
         places[0].most = places[0].room.most;
         for (int i = 0; i < int(bags.size()); ++i) {
-            if (i == bag) continue;
+            if (i == bag || bags[i].other) continue;
             Place p;
             p.bag = i, p.size = size, p.fill = core::fill_of(bags[i].bag);
             if (p.fill >= 0 && size > 0) p.most = std::max<int64_t>(int64_t(std::floor((1 - p.fill) / size + 0.0001)), 0);
@@ -352,6 +358,7 @@ private:
         double sum = 0;
         for (int i = 0; i < int(bags.size()); ++i) {
             if (only >= 0 && i != only) continue;
+            if (bags[i].other) sum += host.price(bags[i].item);
             for (const Row& r : bags[i].rows) {
                 const double price = host.price(r.item);
                 if (price <= 0) return "";
@@ -456,10 +463,12 @@ private:
 
     std::vector<Hint> draw_bags() {
         const std::string all = worth();
-        text(form(t->count, int(bags.size())) + (bags.empty() ? "" : "   " + all) + state(), X0, 176, 20, PALE);
+        const int animals = int(std::count_if(bags.begin(), bags.end(), [](const Shown& b) { return b.other; }));
+        text(form(t->count, int(bags.size()) - animals) + (animals ? "   " + form(t->animals, animals) : "") + (bags.empty() ? "" : "   " + all) + state(), X0, 176, 20, PALE);
         std::vector<Hint> list;
         const bool any = bag < int(bags.size());
-        if (any) list.push_back({{ACCEPT}, t->open});
+        if (any && bags[bag].other) list.push_back({{ALT}, t->take});
+        else if (any) list.push_back({{ACCEPT}, t->open});
         if (any && can_take(bags[bag])) list.push_back({{ALT}, t->take_bag});
         if (host.can_tidy()) list.push_back({{EXTRA}, t->tidy});
         if (own > 0) list.push_back({{TAB_RIGHT}, t->store});
@@ -479,11 +488,24 @@ private:
             if (on) rect(x - 5, y - 5, w + 10, 184, WHITE);
             rect(x, y, w, 72, on ? DARK : 0x565261F0);
             rect(x, y + 72, w, 102, on ? 0xE9E5E2FF : 0xC8C4C2D9);
+            if (bags[i].other) {
+                std::string name = host.animal(bags[i].item), condition;  // "Canada Goose (Pristine)"
+                const size_t open = name.rfind('(');
+                if (open != std::string::npos && open > 1 && name.back() == ')') {
+                    condition = name.substr(open + 1, name.size() - open - 2);
+                    name.erase(name.find_last_not_of(' ', open - 1) + 1);
+                }
+                text(name.empty() ? t->animal : name, x + 16, y + 26, 22, WHITE, KEROSENE_TEXT_LEFT, w - 32);
+                text(condition, x + 16, y + 92, 20, INK, KEROSENE_TEXT_LEFT, w - 32);
+                if (host.price(bags[i].item) > 0) text(worth(i), x + 16, y + 133, 21, INK);
+                continue;
+            }
             text(form(t->bag, i + 1), x + 16, y + 26, 22, WHITE);
             text(level(fill), x + w - 16, y + 26, 22, WHITE, KEROSENE_TEXT_RIGHT);
             bar(x + 16, y + 92, w - 32, 18, fill);
             text(worth(i), x + 16, y + 133, 21, INK);
         }
+        if (bags[bag].other) return list;
         const int count = int(bags[bag].rows.size());
         const float wide = std::min(width - 2 * X0, 760.f);
         rect(X0, TOP + 206, wide, float(std::min(count, ROWS_SHOWN)) * LINE + 24 + (count > ROWS_SHOWN ? 24 : 0), LIGHT);

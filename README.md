@@ -36,7 +36,7 @@ Off by default. Turn on **Manage the bags** in the menu, open the trunk and pres
 - Take a whole bag or only some of its loot. It goes into a bag you carry, or into a new one. You still carry two bags at most.
 - Store the bags you carry, also in an empty trunk.
 - Tidy everything with one button. If no bag can be freed, the same loot is put together.
-- See the animals you hunted and take them out of the trunk (VISE version only for now). With an animal in your hands, the button stays the game's, so you can store it as usual.
+- See the animals you hunted and take them out of the trunk. With an animal in your hands, the button stays the game's, so you can store it as usual.
 
 There is no animation: the bag or the animal simply appears on your character.
 
@@ -89,7 +89,7 @@ To uninstall, delete `scripts/smart_trunk.luau`.
 
 ### Kerosene
 
-Download `SmartTrunk-Kerosene-1.2.1.zip` from [release 1.2.1](https://github.com/jnsdias/smart-trunk/releases/tag/v1.2.1) and extract `SmartTrunk.asi` into your `mods` folder, next to `Kerosene.asi`.
+Download `SmartTrunk-Kerosene-1.2.2.zip` from the [releases page](https://github.com/jnsdias/smart-trunk/releases/latest) and extract `SmartTrunk.asi` into your `mods` folder, next to `Kerosene.asi`.
 
 **In the game:** install it from the [Kerosene Workshop](https://kerosene.gg/workshop/addons/smart-trunk/) (**Main Menu > Workshop**), which also keeps it up to date.
 

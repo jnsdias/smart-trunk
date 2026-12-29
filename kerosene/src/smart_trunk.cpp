@@ -24,7 +24,7 @@
 
 #define ADDON_ID "io.github.jnsdias.smart-trunk"
 #define ADDON_NAME "Smart Trunk"
-#define ADDON_VERSION "1.2.1"
+#define ADDON_VERSION "1.2.2"
 
 using core::Bag;
 using core::Guid;
@@ -65,6 +65,7 @@ constexpr uint32_t SLOT_TRUNK = 0x23C538BE;
 constexpr uint32_t SLOT_CARRIED = 0x5E21B84F;  // where the bags of a character are
 constexpr uint32_t CARRY_SLOTS[] = {0x2A0DE6F6, 0x42ED18B0};
 constexpr uint32_t ITEM_PLAIN_BAG = 0x8C703474;
+constexpr uint32_t ITEM_BAG = 0x970D49AE;
 // slotid_trunk_slot_0 to _9: each space of a trunk is a slot of its own. How many there are is told by the item of the
 // trunk, vehicle_trunk_storage_2 to _10.
 constexpr uint32_t SPACES[] = {0x4161789E, 0x334BDC73, 0x56FC23D3, 0x487186BE, 0x7A26EA28, 0x69D54985,
@@ -121,6 +122,8 @@ enum Native : uint64_t {
     GET_ITEM_OF_ENTITY = 0x55B7A478431ADA8F,
     FIRST_ENTITY_PED_IS_CARRYING = 0xB0D3D66927F932D5,
     BAGS_CARRIED = 0x0A39FD3BB0CC7794,
+    IS_ENTITY_A_PED = 0xD225B15A307E896E,
+    CARRIED_LIST = 0x69BBC28AFCC0AD86,
     DELETE_ENTITY = 0x42E65B68B32C7387,
     SET_ENTITY_AS_MISSION_ENTITY = 0xF7D1A79123E63D77,
     REQUEST_CARRIABLE_CONFIG = 0xB91E61D3008BA4FC,
@@ -144,9 +147,14 @@ enum Native : uint64_t {
     GET_CAM_RELATIVE_HEADING = 0xFB7667553B540AC9,
     GET_CAM_RELATIVE_PITCH = 0x57FC07D866552144,
     SET_CAM_RELATIVE_HEADING_AND_PITCH = 0x9DE5429C2D9AB686,
+    // Only for the animals in the trunk
+    CARRIABLE_WAY = 0x1B73B694CB0FF758,
+    INVENTORY_USE_ITEM = 0x57630A15EAAA0AC4,
+    SET_ENTITY_VISIBLE = 0x37B27ED0E86B4B03,
 };
+constexpr Native NEEDED_FOR_ANIMALS[] = {CARRIABLE_WAY, INVENTORY_USE_ITEM, SET_ENTITY_VISIBLE};
 constexpr Native NEEDED_FOR_SCREEN[] = {GET_VEHICLE_DOOR_ANGLE_RATIO, INVENTORY_ADD_ITEM_BY_GUID, SET_ITEM_FOR_ENTITY, GET_ITEM_OF_ENTITY,
-    FIRST_ENTITY_PED_IS_CARRYING, BAGS_CARRIED, DELETE_ENTITY, SET_ENTITY_AS_MISSION_ENTITY, REQUEST_CARRIABLE_CONFIG, HAS_CARRIABLE_CONFIG_LOADED,
+    FIRST_ENTITY_PED_IS_CARRYING, BAGS_CARRIED, IS_ENTITY_A_PED, CARRIED_LIST, DELETE_ENTITY, SET_ENTITY_AS_MISSION_ENTITY, REQUEST_CARRIABLE_CONFIG, HAS_CARRIABLE_CONFIG_LOADED,
     TASK_CARRIABLE, DISABLE_CONTROL_ACTION, SET_INPUT_EXCLUSIVE, IS_CONTROL_JUST_PRESSED, GET_SCRIPT_TIME_SCALE, SET_HUD_ENABLED, SET_SHOW_MINIMAP_OVERRIDE, CONTROLS_OFF,
     CONTROLS_ON, GET_GAMEPLAY_CAM_COORD, GET_GAMEPLAY_CAM_ROT, GET_GAMEPLAY_CAM_FOV, CREATE_CAMERA_WITH_PARAMS, SET_CAM_ACTIVE, RENDER_SCRIPT_CAMS,
     DESTROY_CAM, GET_CAM_RELATIVE_HEADING, GET_CAM_RELATIVE_PITCH, SET_CAM_RELATIVE_HEADING_AND_PITCH};
@@ -176,6 +184,16 @@ struct SoFar {  // the result of the passes of tidying that are done
     int freed = 0, pass = 0;
     bool grouped = false;
 };
+struct Other {  // no bag, in a space of a trunk: the item of an animal
+    Guid id, place;
+    uint32_t item = 0;
+};
+struct Body {  // an animal that lies in the car
+    uint32_t ref = 0;
+    Entity handle;
+    Guid item;  // comes a moment after the animal, or with a saved game
+    bool operator==(const Body& b) const { return ref == b.ref && item == b.item; }
+};
 struct Job {  // a search through the inventory
     Mode mode;
     bool all_trunks = false;
@@ -187,6 +205,7 @@ struct Job {  // a search through the inventory
     std::vector<Found> cars;
     std::map<Guid, Guid> trunks;
     std::vector<Bag> found;
+    std::vector<Other> others;
     int read = 0;
 };
 struct Work {  // moves to be sent, then the check
@@ -219,10 +238,11 @@ struct Sent {  // the last transfer, to go on as soon as the game has done it. T
     int64_t rest = 0;
 };
 enum class Step { NEXT, BAG, SEND, SETTLE, MOVED, SHOW, OBJECT, CONFIG, CARRY, LINKED, BACK,        // taking
-                  STORE, PLACE, TRUNK_BAG, INTO, EMPTIED, OFF, CLEAR, NOT_STORED };                // storing
+                  STORE, PLACE, TRUNK_BAG, INTO, EMPTIED, OFF, CLEAR, NOT_STORED,                  // storing
+                  WAY, HANDS, RELEASED };                                                               // handing over an animal
 struct Taking {  // bags on their way between the trunk and the character
     int inv = 0;
-    bool storing = false;
+    bool storing = false, animal = false;
     Step step = Step::NEXT;
     double time = 0;
     std::vector<Shift> sending;
@@ -251,6 +271,11 @@ struct Taking {  // bags on their way between the trunk and the character
     Guid thing_id;
     bool full = false, back_again = false;
     int cleared = 0;
+    // an animal: thing and thing_id
+    uint32_t way = 0;
+    int asked = 0;
+    double next = 0;
+    bool spent = false;
 };
 struct Moving {  // loot from one bag of the trunk to another, or waiting for other work behind the screen
     bool on = false, wait = false, read = false, sent = false;
@@ -307,6 +332,15 @@ struct Mod {
     bool has_snapshot = false;  // the bags as last seen
     std::vector<Bag> snapshot;
     std::map<Guid, Guid> trunks;    // all trunks of the player's cars that are out, also empty ones -> the car they are in
+    std::vector<Other> others;
+    bool animals_ok = true;
+    Entity bodies_car;            // whose are these?
+    std::vector<Body> bodies;     // what lies in it
+    double bodies_timer = 0;
+    int bodies_failed = 0;
+    bool early = false;           // the X is ours although the bags are not read yet
+    double early_press = 0;       // that X still counts for so long
+    bool game_list = false;       // the next X is the game's
     std::map<Guid, bool> untidy;    // trunks of the snapshot already worked out
     std::vector<Card> cards;        // the current cars of both characters as the game knows them
     Entity car;                     // the car the player stands behind, or else the one last there
@@ -677,6 +711,7 @@ void finish() {
     g->has_snapshot = true;
     ++g->snapshots;
     g->trunks = done.trunks;
+    g->others = done.others;
     g->untidy.clear();
     if (done.mode == Mode::WATCH) {
         const std::set<Guid> places = g->watcher.observe(done.found);
@@ -712,6 +747,8 @@ void step() {
             job.stack.pop_back();
             continue;
         }
+        if (child.kids == 0 && child.item != ITEM_BAG && job.trunks.count(top.r.guid) && std::find(std::begin(SPACES), std::end(SPACES), child.slot) != std::end(SPACES))
+            job.others.push_back({child.guid, top.r.guid, child.item});
         if (top.cars && child.slot == SLOT_TRUNK) job.trunks[child.guid] = top.r.guid;
         if (child.item == ITEM_CARS && !top.cars) job.cars.push_back({child.guid, top.depth + 1});
         if (child.kids > 0 && top.depth < MAX_DEPTH && child.item != ITEM_WARDROBE) {
@@ -974,6 +1011,111 @@ void read_cards(double dt) {
     g->cards = reader.found;
     reader.wait = 1;
 }
+
+// ---- What lies in a car ---------------------------------------------------------------------------------------------
+// The game keeps an animal itself in the car, hidden, and counts it from there. Found the way its own list does it: the
+// handle of the car leads to its address, that to the list of what it holds, and each entry back to a handle. Only
+// checked reads, and nothing is believed that does not lead back to the same handle. Offsets of 1.0.2.1.
+namespace lying {
+
+constexpr uint64_t HANDLES = 0x7445E40, POOLS = 0xABBE7C0, PARTS = 0xABBF3B0;
+constexpr int HOLDS = 0x5C, IS_ITEM = 0x59;  // which part of an entity: what it holds, and the item it stands for
+
+template <typename T>
+bool get(uint64_t address, T& out) { return read(address, &out, sizeof out); }
+
+// MurmurHash3 (public domain, Austin Appleby), x64 128 bit, seed 0, of 16 bytes: its lowest 32 bits
+uint32_t hash(const Entity& handle) {
+    constexpr uint64_t C1 = 0x87C37B91114253D5, C2 = 0x4CF5AD432745937F;
+    const auto rotate = [](uint64_t v, int n) { return v << n | v >> (64 - n); };
+    const auto mix = [](uint64_t v) {
+        v = (v ^ v >> 33) * 0xFF51AFD7ED558CCD;
+        v = (v ^ v >> 33) * 0xC4CEB9FE1A85EC53;
+        return v ^ v >> 33;
+    };
+    uint64_t k[2];
+    memcpy(k, &handle, 16);
+    uint64_t a = rotate(rotate(k[0] * C1, 31) * C2, 27) * 5 + 0x52DCE729;
+    uint64_t b = (rotate(rotate(k[1] * C2, 33) * C1, 31) + a) * 5 + 0x38495AB5;
+    a ^= 16, b ^= 16;
+    a += b, b += a;
+    return uint32_t(mix(a) + mix(b));
+}
+
+uint64_t entity_of(const Entity& handle) {
+    struct { uint32_t groups, rest; uint64_t at; } head;
+    if (!get(reader.base + HANDLES, head) || !head.groups || head.groups & (head.groups - 1)) return 0;
+    struct Group { uint8_t mark[16]; struct { uint8_t handle[16]; uint64_t holder; } entry[16]; } group;
+    static_assert(sizeof(Group) == 0x190);
+    const uint32_t h = hash(handle);
+    for (uint32_t n = 0; n < 8; ++n) {
+        if (!get(head.at + uint64_t(((h >> 7) + n) & (head.groups - 1)) * sizeof group, group)) return 0;
+        bool free = false;
+        for (int i = 0; i < 16; ++i) {
+            free = free || group.mark[i] == 0x80;
+            uint64_t entity;
+            if (group.mark[i] == (h & 0x7F) && !memcmp(group.entry[i].handle, &handle, 16)) return get(group.entry[i].holder + 0x18, entity) ? entity : 0;
+        }
+        if (free) return 0;
+    }
+    return 0;
+}
+
+bool handle_of(uint64_t entity, Entity& out) {
+    uint64_t node = 0, link[2];  // an extension of the entity, and the next node
+    if (!get(entity + 0x10, node)) return false;
+    for (int i = 0; i < 24 && node; ++i) {
+        if (!get(node, link)) return false;
+        if (get(link[0] + 8, out) && out.valid() && entity_of(out) == entity) return true;
+        node = link[1];
+    }
+    return false;
+}
+
+// The game's short references: place in the pool, kind, and a count that tells a new entity from an old one
+uint64_t entity_at(uint32_t ref) {
+    const uint32_t i = ref & 0x1FFFF;
+    uint64_t at;
+    struct { uint64_t first; uint32_t size, a; uint64_t b[3], states; uint32_t must, c; } pool;
+    static_assert(sizeof pool == 0x38);
+    uint32_t state;
+    if (i == 0x1FFFF || !get(reader.base + POOLS + (ref >> 17 & 0x1F) * 8, at) || !get(at, pool) || !get(pool.states + i * 4, state)) return 0;
+    if ((state >> 17 & 0x3FF) != ref >> 22 || (state & pool.must) != pool.must) return 0;
+    return pool.first + uint64_t(pool.size) * i;
+}
+
+uint64_t part_of(uint32_t ref, int which) {
+    uint8_t table[0x60];
+    if (!get(reader.base + PARTS + (ref >> 17 & 0x1F) * 0x238, table)) return 0;
+    uint32_t n;
+    uint64_t numbers, lists, list[2];
+    uint16_t i;
+    memcpy(&n, table + 0x14, 4), memcpy(&numbers, table + 0x20, 8), memcpy(&lists, table + 0x30, 8);
+    const uint8_t kind = table[which];
+    if (!n || kind == 0xFF || !get(numbers + (uint64_t(n) * (ref & 0x1FFFF) + kind) * 2, i) || i == 0xFFFF || !get(lists + kind * 16, list)) return 0;
+    return list[0] + i * list[1];
+}
+
+// False if the way is another one in this version of the game
+bool look_into(const Entity& car, std::vector<Body>& all) {
+    const uint64_t entity = entity_of(car);
+    Entity back;
+    uint32_t ref, count = 0;
+    if (!entity || !handle_of(entity, back) || memcmp(&back, &car, 16) || !get(entity + 0x9C, ref)) return false;
+    const uint64_t holds = part_of(ref, HOLDS);
+    if (!holds || !get(holds + 0x14, count)) return true;  // none at all
+    for (uint32_t i = 0; i < std::min(count, 16u); ++i) {
+        Body body;
+        if (!get(holds + 0x58 + i * 0x90, body.ref)) continue;
+        const uint64_t thing = entity_at(body.ref);
+        if (!thing || !handle_of(thing, body.handle)) continue;
+        if (const uint64_t item = part_of(body.ref, IS_ITEM)) get(item + 0x1038, body.item);
+        all.push_back(body);
+    }
+    return true;
+}
+
+}  // namespace lying
 
 // ---- The prompt at the trunk ----------------------------------------------------------------------------------------
 
@@ -1600,13 +1742,166 @@ void take_next() {
     }
 }
 
+// An animal of a hunt, or anything else in the hands that is not a bag, is put into the trunk with the game's own X, and
+// its name stands where our buttons are explained. A bag on the back counts as one, an animal does not.
+bool hands_taken(Entity* animal = nullptr) {
+    const Entity ped = player(), thing = on_back(ped);
+    if (!thing.valid()) return false;
+    if (yes(IS_ENTITY_A_PED, thing)) {
+        if (animal) *animal = thing;
+        return true;
+    }
+    if (vh::invoke<int>(BAGS_CARRIED, ped) == 0) return true;
+    // The first one is the bag: is there an animal in the other hand? The game's list of what is carried in one of its ways
+    for (int way = 0; way < 4; ++way) {
+        const auto* list = reinterpret_cast<const uint8_t*>(vh::invoke<uint64_t>(CARRIED_LIST, ped, way, 0));
+        if (!list) continue;
+        uint32_t count, size, flags;
+        memcpy(&count, list + 8, 4), memcpy(&size, list + 0x10, 4), memcpy(&flags, list + 0x14, 4);
+        if (size != sizeof(Entity) || flags & 1) continue;
+        for (uint32_t i = 0; i < std::min(count, 6u); ++i) {
+            Entity other;
+            memcpy(&other, list + 0x28 + i * sizeof other, sizeof other);
+            if (!valid(other) || !yes(IS_ENTITY_A_PED, other)) continue;
+            if (animal) *animal = other;
+            return true;
+        }
+    }
+    return false;
+}
+
+// ---- Handing over an animal -----------------------------------------------------------------------------------------
+// The very one that lies in the car, never a copy, and nothing is ever deleted: the animal is the player's.
+
+bool same(const Entity& a, const Entity& b) { return !memcmp(&a, &b, sizeof a); }
+bool in_car(const Entity& body) {
+    return std::any_of(g->bodies.begin(), g->bodies.end(), [&](const Body& b) { return same(b.handle, body); });
+}
+bool in_hands(const Entity& body) {
+    Entity held;
+    return hands_taken(&held) && same(held, body);
+}
+
+bool give(const Entity& body, const Guid& item) {
+    const Entity ped = player();
+    const int inv = current_inventory();
+    if (!g->animals_ok || !inv || !ped.valid() || !valid(body) || hands_taken()) {
+        log("animal: not found in the car");
+        return false;
+    }
+    uint32_t way = 0;
+    for (int i = 0; i < 3 && !way; ++i) way = vh::invoke<uint32_t>(CARRIABLE_WAY, body, i);  // the ways to carry this animal
+    if (!way) {
+        log("animal: no way to carry it");
+        return false;
+    }
+    vh::invoke<void>(REQUEST_CARRIABLE_CONFIG, way, ped);
+    Taking t;
+    t.inv = inv, t.animal = true, t.step = Step::WAY, t.thing = body, t.thing_id = item, t.way = way;
+    g->taking = std::move(t);
+    g->has_taking = true;
+    return true;
+}
+
+void not_given(const char* why) {
+    const Taking& t = g->taking;
+    log("animal: not handed over: %s", why);
+    const bool inside = in_car(t.thing);
+    // Out of the car, but not in the hands: it must not stay hidden
+    if (!inside && t.step != Step::WAY && valid(t.thing)) vh::invoke<void>(SET_ENTITY_VISIBLE, t.thing, 1);
+    taking_over(inside ? g->t->not_given : nullptr);
+}
+
+constexpr uint32_t USE_NUMBER_AT = 0x3EA4A85;  // as ADD_NUMBER_AT, for the command that takes an item away
+
+void use_item(int inv, const Guid& id) {
+    uint32_t code[2] = {};
+    if (!read(reader.base + USE_NUMBER_AT, code, sizeof code) || code[0] != 0xFBC36CF7 || code[1] != 0x5C1D1191) {
+        log("animal: other version of the game, its item stays");
+        return;
+    }
+    Buffer request;
+    const auto put = [&](int at, const auto& v) { memcpy(request.b + at, &v, sizeof v); };
+    put(0x00, reader.base + USE_NUMBER_AT - 0x10);
+    put(0x08, 0x9E01FDABu);  // the reason: the game's own transfer
+    put(0x18, id);
+    put(0x28, 1u);
+    log("animal: its item asked away: %08X", vh::invoke<uint32_t>(INVENTORY_USE_ITEM, inv, &request));
+}
+
+void hand_over() {
+    Taking& t = g->taking;
+    const Entity ped = player();
+    if (!ped.valid() || !valid(t.thing)) {
+        not_given("the character or the animal is gone");
+    } else if (t.step == Step::WAY) {
+        if (yes(HAS_CARRIABLE_CONFIG_LOADED, t.way, ped)) next_step(Step::HANDS);
+        else if (t.time > 4) not_given("way to carry it not loaded");
+    } else if (t.step == Step::HANDS) {
+        if (in_hands(t.thing)) {
+            log("animal: in the hands after %.2f s, asked %d times", t.time, t.asked);
+            vh::invoke<void>(SET_ENTITY_VISIBLE, t.thing, 1);
+            next_step(Step::RELEASED);
+        } else if (t.time > 2.5) {
+            not_given("it does not come into the hands");
+        } else {
+            // Asked for in the car it only comes out and would fall down. Asked for again, now lying free, it comes into
+            // the hands. Hidden until then, as it was in the car.
+            if (t.time >= t.next && t.asked < 5) {
+                ++t.asked, t.next = t.time + 0.25;
+                vh::invoke<void>(TASK_CARRIABLE, t.thing, 0, ped, 0, 0);  // 0: the game chooses hand, hands or shoulders
+            }
+            vh::invoke<void>(SET_ENTITY_VISIBLE, t.thing, 0);
+        }
+    } else {  // out of the car's list by itself, but its item stays and would be counted as a second animal
+        Record r;
+        const bool listed = in_car(t.thing), item = !t.thing_id.empty() && read_record(t.inv, t.thing_id, r);
+        if (item && !listed && !t.spent && in_hands(t.thing)) {  // only ever with the animal in the hands
+            t.spent = true;
+            use_item(t.inv, t.thing_id);
+        } else if ((!listed && !item && t.time > 0.5) || t.time > 3) {
+            log("animal: handed over after %.2f s, still in the car's list: %d, item still there: %d", t.time, listed, item);
+            taking_over();
+            g->watch_timer = WATCH_EVERY;
+        }
+    }
+}
+
+// The bodies in the car the player stands at. True: something else lies in it than before.
+bool follow(double dt) {
+    const bool on = g->at_trunk && g->options.browse && !g->options.automatic && g->screen_ok && g->animals_ok && !reader.dead && reader.base;
+    if (!on || !same(g->bodies_car, g->car)) g->bodies.clear(), g->bodies_car = on ? g->car : Entity{}, g->bodies_timer = 0;
+    g->bodies_timer -= dt;
+    if (!on || g->bodies_timer > 0) return false;
+    g->bodies_timer = 0.2;
+    std::vector<Body> now;
+    if (!lying::look_into(g->car, now)) {
+        if (++g->bodies_failed >= 5) {  // not just a car that is about to go
+            g->animals_ok = false;
+            log("animals: what lies in the car cannot be read");
+        }
+        return false;
+    }
+    g->bodies_failed = 0;
+    now.erase(std::remove_if(now.begin(), now.end(), [](const Body& b) { return !valid(b.handle) || !yes(IS_ENTITY_A_PED, b.handle); }), now.end());
+    if (now == g->bodies) return false;
+    for (const Body& b : now) log("animal in the car: %08X, item %s", b.ref, hex(b.item).c_str());
+    g->bodies = std::move(now);
+    return true;
+}
+
 void update_taking(double dt) {
     if (!g->has_taking) return;
     Taking& t = g->taking;
     t.time += dt;
     if (g->fault || current_inventory() != t.inv) {
         ++spawn.ticket;
-        taking_over();
+        if (t.animal) not_given("other character");
+        else taking_over();
+        return;
+    }
+    if (t.animal) {
+        hand_over();
         return;
     }
     if (t.storing) {
@@ -1731,6 +2026,19 @@ void update_prices() {  // one a tick: some twenty small reads
             log("worth of %s: %.0f", core::name_of(s.item).c_str(), price);
             return;
         }
+    for (const Other& o : g->others) {
+        if (g->prices.count(o.item)) continue;
+        g->prices[o.item] = read_price(o.item);
+        return;
+    }
+}
+
+// The game's own words, in the language of the player: "Canada Goose (Pristine)". Empty with a ViceHook before 0.16.
+int (*label_of)(uint32_t label, char* out, int cap) = nullptr;
+std::string animal_name(uint32_t item) {
+    char out[256] = {};
+    const int n = item && label_of ? label_of(item, out, sizeof out) : 0;
+    return n > 0 && n < int(sizeof out) ? std::string(out, size_t(n)) : "";
 }
 
 std::string loot_name(uint32_t item) {
@@ -1763,6 +2071,30 @@ std::vector<screen::Shown> bags_shown() {
         list.push_back(std::move(b));
     }
     std::stable_sort(list.begin(), list.end(), [](const screen::Shown& x, const screen::Shown& y) { return x.worth > y.worth; });
+    // Behind them the animals: each body once, together with its item if it has one
+    std::vector<screen::Shown> animals;
+    for (const Other& o : g->others) {
+        if (o.place != g->screen_place) continue;
+        screen::Shown a;
+        a.other = true, a.bag.id = o.id, a.bag.place = o.place, a.item = o.item;
+        animals.push_back(std::move(a));
+    }
+    const auto linked = [](const Guid& id) { return std::any_of(g->bodies.begin(), g->bodies.end(), [&](const Body& b) { return b.item == id; }); };
+    const auto here = g->trunks.find(g->screen_place);
+    if (here != g->trunks.end() && here->second == g->car_id)
+        for (const Body& body : g->bodies) {
+            auto mine = std::find_if(animals.begin(), animals.end(), [&](const screen::Shown& a) { return a.bag.id == body.item; });
+            if (mine == animals.end() && body.item.empty())  // not linked yet: the one no other animal has
+                mine = std::find_if(animals.begin(), animals.end(), [&](const screen::Shown& a) { return a.body.empty() && !linked(a.bag.id); });
+            if (mine == animals.end()) {
+                mine = animals.emplace(animals.end());
+                mine->other = true, mine->bag.place = g->screen_place;
+                mine->bag.id = body.item;
+                if (body.item.empty()) memcpy(mine->bag.id.v, &body.handle, 16);
+            }
+            memcpy(mine->body.v, &body.handle, 16);
+        }
+    std::move(animals.begin(), animals.end(), std::back_inserter(list));
     return list;
 }
 
@@ -1838,6 +2170,7 @@ void show_screen(const Guid& place) {
     screen::Host h;
     h.bags = bags_shown;
     h.name = loot_name;
+    h.animal = animal_name;
     h.price = price_of;
     h.can_tidy = [] { return untidy(g->screen_place); };
     h.has_space = has_space;
@@ -1850,6 +2183,14 @@ void show_screen(const Guid& place) {
     h.tidy = [] { tidy(g->screen_place, true), wait_for_it(); };
     h.store = [] { store(g->screen_place), wait_for_it(); };
     h.take_bag = [](const screen::Shown& b) { take(b.bag.stacks, b.bag, INT64_MAX, true), wait_for_it(); };
+    h.take_other = [](const screen::Shown& a) {
+        Entity body;
+        memcpy(&body, a.body.v, 16);
+        if (give(body, a.bag.id)) return;
+        log("the game's list for what is no bag");  // its body was not found: the game hands it over
+        g->game_list = true;
+        say(g->t->game_list);
+    };
     h.take = [](const screen::Row& loot, const screen::Shown& from, int64_t n) { take(loot.parts, from.bag, n, false), wait_for_it(); };
     h.move = [](const screen::Row& loot, const screen::Shown& from, const screen::Shown& to, int64_t n) {
         Moving m;
@@ -1951,25 +2292,31 @@ void update_screen(double dt) {
 
 // With the bags in our screen, X opens it in place of the game's own list. The game does not get the X then. Only at a
 // trunk whose bags can be shown: anywhere else X is the game's.
-void update_x() {
+void update_x(double dt) {
     if (!g->options.browse || !g->screen_ok) return;  // also with the automatic: it lets go of the X
     KeroPadStateV1 pad = {};
     pad.size = sizeof pad;
     const bool down = g->api->pad_state(g->api->context, &pad) == KEROSENE_OK && ((pad.buttons | pad.pressed) & BUTTON_X) != 0;
     bool pressed = down && !g->x_was;
     g->x_was = down;
-    bool ours = g->has_x && g->at_trunk && !g->has_taking && !g->screen.is_open && can_browse(g->x_place) && g->menu_closed_for >= AFTER_MENU;
+    bool ours = ((g->has_x && can_browse(g->x_place)) || g->early) && g->at_trunk && !g->has_taking && !g->screen.is_open && !g->game_list && g->menu_closed_for >= AFTER_MENU;
     // The game's own loadout is there while LB is held, in slow motion, and its X puts the long guns away. The slow
     // motion tells it on the keyboard as well.
     if (ours) ours = !(pad.buttons & KEROSENE_PAD_LB) && !(vh::invoke<float>(GET_SCRIPT_TIME_SCALE) < SLOW);
     if (ours != g->x_ours) log("X at the trunk: %s", ours ? "ours" : "the game's");
     g->x_ours = ours;
+    g->early_press = g->at_trunk ? g->early_press - dt : 0;
     if (!ours) return;
     pressed = pressed || (!down && yes(IS_CONTROL_JUST_PRESSED, 0, LIST_CONTROL));  // the same control on the keyboard
     // "Disabled" is not enough, the game's list reads it all the same. Exclusive to scripts it does not; asked for every tick.
     quiet_control(SET_INPUT_EXCLUSIVE, LIST_CONTROL);
     holdGamePad(own_module, ADDON_NAME, BUTTON_X);
-    if (!pressed) return;
+    if (g->early) {  // right after loading: opens the screen as soon as the bags are known
+        if (pressed || g->early_press > 0) g->early_press = 1;
+        return;
+    }
+    if (!pressed && g->early_press <= 0) return;
+    g->early_press = 0;
     log("X opens the screen");
     const Guid place = g->x_place;
     hide_prompt();
@@ -2063,7 +2410,8 @@ void update_prompt(double dt) {
         }
     }
     g->prompt_timer += dt;
-    if (g->prompt_timer < TRUNK_CHECK_EVERY) return;
+    // Walking up with the X already pressed: the game must not be faster with its own list
+    if (g->prompt_timer < (manages() && !g->at_trunk ? 0.05 : TRUNK_CHECK_EVERY)) return;
     const double passed = g->prompt_timer;
     g->prompt_timer = 0;
     const Entity ped = vh::invoke<Entity>(PLAYER_PED_ID);
@@ -2083,10 +2431,11 @@ void update_prompt(double dt) {
         hide_prompt();
     }
     g->at_trunk = ahead != nullptr;
+    g->early = false;
     if (g->at_trunk && !was && !(g->cars_known && g->cars.empty())) g->watch_timer = WATCH_EVERY;  // a car may just have come out of the garage
     g->behind_for = g->at_trunk ? g->behind_for + passed : 0;
-    if (g->behind_for < BEHIND_FOR) {
-        if (!g->at_trunk) reason("not behind the car");
+    if (!g->at_trunk || (g->behind_for < BEHIND_FOR && !manages())) {
+        if (!g->at_trunk) reason("not behind the car"), g->game_list = false;
         hide_prompt();
         return;
     }
@@ -2108,6 +2457,8 @@ void update_prompt(double dt) {
     }
     if (!g->has_snapshot || !has_doors()) {
         reason(g->has_snapshot ? "no doors, no trunk" : "bags not read yet");
+        g->early = !g->has_snapshot && manages() && g->behind_for < 8 && has_doors() && !hands_taken() &&  // not for ever
+                   vh::invoke<float>(GET_VEHICLE_DOOR_ANGLE_RATIO, g->car, 5) >= LID_OPEN;
         hide_prompt();
         return;
     }
@@ -2117,7 +2468,8 @@ void update_prompt(double dt) {
         hide_prompt();
         return;
     }
-    const bool browse = can_browse(place->first);
+    const bool others = can_browse(place->first) && hands_taken(), browse = can_browse(place->first) && !others;
+    if (others) g->game_list = false;
     if (browse) {
         const bool open = vh::invoke<float>(GET_VEHICLE_DOOR_ANGLE_RATIO, g->car, 5) >= LID_OPEN;
         if (open || !g->options.closed) {
@@ -2127,6 +2479,15 @@ void update_prompt(double dt) {
             g->x_place = place->first;
             return;
         }
+        if (g->behind_for < BEHIND_FOR) {  // only the prompt waits
+            hide_prompt();
+            return;
+        }
+    } else if (others) {
+        reason("something else is carried, X is the game's");
+        hide_prompt();
+        g->has_x = false;
+        return;
     }
     const bool can_tidy = untidy(place->first), bright = browse || can_tidy;
     if (can_tidy) gesture_load();
@@ -2260,9 +2621,10 @@ void run(double dt) {
         }
     }
     if (!g->fault) read_cards(dt);
+    if (!g->fault && follow(dt) && !g->moving.on) g->screen_seen = -1;  // shown again
     update_screen(dt);
     update_taking(dt);
-    update_x();
+    update_x(dt);
     keep_controls(dt);
     keep_camera();
     update_prompt(dt);
@@ -2275,7 +2637,7 @@ void run(double dt) {
     } else if (g->tidy_trunks && !g->has_taking && !g->screen.is_open) {
         g->tidy_trunks = false;
         start(Mode::AUTO, true);
-    } else if (g->options.automatic || g->at_trunk) {
+    } else if (g->options.automatic || g->at_trunk || (!g->has_snapshot && manages())) {
         g->watch_timer += dt;
         if (g->watch_timer >= (!g->has_snapshot ? FIRST_LOOK_AFTER : g->cars_known && g->cars.empty() ? FIND_CARS_EVERY : WATCH_EVERY)) {
             g->watch_timer = 0;
@@ -2286,6 +2648,7 @@ void run(double dt) {
 
 void clean_up() {
     if (!g) return;
+    if (g->has_taking && g->taking.animal) not_given("reload");
     hide_prompt();
     close_screen();
     hide_hud(false);
@@ -2359,6 +2722,9 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
             g->screen_ok = false;
             log("no screen of the bags, native %016llX is missing", (unsigned long long)native);
         }
+    if (const HMODULE vicehook = GetModuleHandleA("ViceHook.dll"))
+        label_of = reinterpret_cast<decltype(label_of)>(reinterpret_cast<void*>(GetProcAddress(vicehook, "textLabelGet")));
+    for (Native native : NEEDED_FOR_ANIMALS) g->animals_ok = g->animals_ok && nativeExists(native);
     KeroHudDescV1 hud = {};
     hud.size = sizeof hud;
     hud.id = "bags", hud.name = ADDON_NAME, hud.description = g->t->browse_desc;

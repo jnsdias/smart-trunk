@@ -50,9 +50,15 @@ struct Game {
     std::vector<std::string> texts;  // drawn in the last frame, with where: "x y TEXT"
     std::vector<std::pair<KeroJobFn, void*>> jobs;
     std::vector<uint64_t> on_body;                 // objects
+    uint64_t in_hands = 0;                         // not a bag
+    bool animal = false, bag_first = false;
+    uint8_t list[0x28 + 6 * 16] = {};
     std::map<uint64_t, Guid> linked;               // object -> item
     std::set<uint64_t> objects;
     bool no_object = false, no_bag = false, list_opened = false;
+    int given = 0, spent = 0;                      // an animal, its item
+    int body_shown = -1;
+    bool falls = false, slips = false, lost = false, fell = false;
 
     int add(int parent, uint32_t item, uint32_t slot = 0, int64_t quantity = 1) {
         nodes.push_back({item, slot, quantity, parent, {}});
@@ -104,6 +110,9 @@ bool transfer(int loot, int64_t n, int target) {
     return true;
 }
 
+constexpr uint64_t GOOSE = 0x7777;  // an animal
+void lie_in_car(bool on);
+uint32_t lying_count();
 uint64_t called, results[16];
 std::vector<uint64_t> cells;
 template <typename T> void answer(const T& v) { memset(results, 0, sizeof results), memcpy(results, &v, sizeof v); }
@@ -184,7 +193,30 @@ uint64_t* nativeCall() {
     }
     case SET_ITEM_FOR_ENTITY: arguments(4), game.linked[a[1]] = *reinterpret_cast<Guid*>(a[3]); break;
     case GET_ITEM_OF_ENTITY: arguments(4), *reinterpret_cast<Guid*>(a[3]) = game.linked[a[0]]; break;
-    case FIRST_ENTITY_PED_IS_CARRYING: arguments(2), answer(game.on_body.empty() ? Entity{} : Entity{game.on_body[0], 9}); break;
+    case FIRST_ENTITY_PED_IS_CARRYING: arguments(2), answer(game.in_hands && !game.bag_first ? Entity{game.in_hands, 9} : game.on_body.empty() ? Entity{} : Entity{game.on_body[0], 9}); break;
+    case CARRIED_LIST: {
+        arguments(4), assert(uint32_t(a[3]) == 0);
+        const Entity e = a[2] == 0 ? Entity{game.in_hands, 9} : a[2] == 1 && !game.on_body.empty() ? Entity{game.on_body[0], 9} : Entity{};
+        const uint32_t count = e.a != 0, size = 16;
+        memcpy(game.list + 8, &count, 4), memcpy(game.list + 0x10, &size, 4), memcpy(game.list + 0x28, &e, 16);
+        answer(reinterpret_cast<uint64_t>(game.list));
+        break;
+    }
+    case IS_ENTITY_A_PED: arguments(2), answer(int(a[0] == GOOSE || (game.animal && a[0] == game.in_hands))); break;
+    case CARRIABLE_WAY: arguments(3), answer(uint32_t(a[2]) == 1 ? 0x35682464 : 0); break;
+    case SET_ENTITY_VISIBLE: arguments(3), assert(a[0] == GOOSE), game.body_shown = a[2] != 0; break;
+    case INVENTORY_USE_ITEM: {
+        arguments(2);
+        const uint8_t* r = reinterpret_cast<uint8_t*>(a[1]);
+        uint64_t kind;
+        uint32_t reason, n;
+        memcpy(&kind, r, 8), memcpy(&reason, r + 8, 4), memcpy(&n, r + 0x28, 4);
+        assert(kind == BASE + USE_NUMBER_AT - 0x10 && reason == 0x9E01FDAB && n == 1);
+        assert(game.in_hands == GOOSE && lying_count() == 0);  // only with the animal in the hands
+        ++game.spent, remove_empty(node_of(reinterpret_cast<uint64_t>(r + 0x18)));
+        answer(5);
+        break;
+    }
     case BAGS_CARRIED: arguments(2), answer(int(game.on_body.size())); break;
     case DELETE_ENTITY: {
         arguments(1);
@@ -197,7 +229,19 @@ uint64_t* nativeCall() {
     case SET_ENTITY_AS_MISSION_ENTITY: arguments(4); break;
     case REQUEST_CARRIABLE_CONFIG: arguments(3); break;
     case HAS_CARRIABLE_CONFIG_LOADED: arguments(3), answer(1); break;
-    case TASK_CARRIABLE: arguments(7), assert(uint32_t(a[5]) == (game.on_body.empty() ? 0x831E3BE5 : 0xC9843C43)), game.on_body.push_back(a[0]); break;
+    case TASK_CARRIABLE:
+        if (a[0] == GOOSE) {
+            arguments(7), assert(uint32_t(a[2]) == 0 && uint32_t(a[5]) == 0 && a[6] == 0), ++game.given;
+            if (game.falls && !game.fell) {
+                game.fell = true, game.body_shown = 1, lie_in_car(false);
+            } else {
+                if (game.fell) assert(game.body_shown == 0);  // the fall is not seen
+                if (game.lost) lie_in_car(false);
+                else if (!game.slips) game.fell = false, game.in_hands = GOOSE, lie_in_car(false);
+            }
+            break;
+        }
+        arguments(7), assert(uint32_t(a[5]) == (game.on_body.empty() ? 0x831E3BE5 : 0xC9843C43)), game.on_body.push_back(a[0]); break;
     case DISABLE_CONTROL_ACTION: arguments(3); break;
     case SET_INPUT_EXCLUSIVE: arguments(2), game.list_ours |= uint32_t(a[1]) == LIST_CONTROL, game.pause_ours |= uint32_t(a[1]) == PAUSE_CONTROLS[0]; break;
     case GET_SCRIPT_TIME_SCALE: arguments(0), answer(game.scale); break;
@@ -329,6 +373,55 @@ void card_table(uint64_t at, std::vector<uint64_t> list) {
         poke64(entry, 0x1000 + i), poke64(entry + 8, 0x80001000 + i), poke64(entry + TABLE_CARD, list[i]);
     }
 }
+
+// What lies in the car as the game's memory has it: handles, pools and the parts of entities
+constexpr uint64_t LIE = 0x40000;
+constexpr Entity BODY_OF_GOOSE{GOOSE, 9};
+void link_goose(int item) {
+    const Guid id = guid_of(item);
+    poke(LIE + 0x9000 + 0x1038, &id, 16);
+}
+void lie_in_car(bool on) {
+    const uint32_t n = on;
+    poke(LIE + 0x6000 + 0x14, &n, 4);
+}
+uint32_t lying_count() {
+    uint32_t n = 0;
+    memRead(reinterpret_cast<void*>(LIE + 0x6014), &n, 4);
+    return n;
+}
+void put_goose(int item) {
+    game.objects.insert(GOOSE);
+    game.memory[LIE] = std::vector<uint8_t>(0x10000);
+    game.memory[BASE + lying::HANDLES] = std::vector<uint8_t>(16), game.memory[BASE + lying::POOLS] = std::vector<uint8_t>(8), game.memory[BASE + lying::PARTS] = std::vector<uint8_t>(0x60);
+    game.memory[BASE + USE_NUMBER_AT] = std::vector<uint8_t>(8);
+    const uint32_t code[] = {0xFBC36CF7, 0x5C1D1191}, one = 1, two = 2, size = 0x1000, must = 0x80000000, state = 0x80000000 | 1 << 17;
+    poke(BASE + USE_NUMBER_AT, code, 8);
+    poke(BASE + lying::HANDLES, &one, 4), poke64(BASE + lying::HANDLES + 8, LIE);
+    for (int i = 0; i < 16; ++i) poke(LIE + i, "\x80", 1);
+    const uint64_t first = LIE + 0x1000;  // the pool: the car is number 1, the goose 2
+    const Entity who[] = {CAR, BODY_OF_GOOSE};
+    for (uint32_t i = 0; i < 2; ++i) {
+        const uint8_t mark = lying::hash(who[i]) & 0x7F;
+        const uint64_t holder = LIE + 0x200 + i * 0x20, entity = first + (i + 1) * size, node = LIE + 0x300 + i * 0x80;
+        const uint32_t ref = 1 << 22 | (i + 1);
+        poke(LIE + i, &mark, 1), poke(LIE + 0x10 + i * 24, &who[i], 16), poke64(LIE + 0x20 + i * 24, holder), poke64(holder + 0x18, entity);
+        poke(entity + 0x9C, &ref, 4), poke64(entity + 0x10, node);
+        poke64(node, LIE + 0x500), poke64(node + 8, node + 0x10), poke64(node + 0x10, node + 0x20), poke(node + 0x28, &who[i], 16);  // another extension first
+        poke(LIE + 0x700 + (i + 1) * 4, &state, 4);
+    }
+    poke64(BASE + lying::POOLS, LIE + 0x600), poke64(LIE + 0x600, first), poke(LIE + 0x608, &size, 4), poke64(LIE + 0x628, LIE + 0x700), poke(LIE + 0x630, &must, 4);
+    const uint64_t t = BASE + lying::PARTS;
+    poke(t + 0x14, &two, 4), poke64(t + 0x20, LIE + 0x800), poke64(t + 0x30, LIE + 0x900), poke(t + lying::HOLDS, "\0", 1), poke(t + lying::IS_ITEM, "\1", 1);
+    const uint16_t numbers[] = {0xFFFF, 0xFFFF, 0, 0xFFFF, 0xFFFF, 0};  // the car holds, the goose is an item
+    poke(LIE + 0x800, numbers, sizeof numbers);
+    poke64(LIE + 0x900, LIE + 0x6000), poke64(LIE + 0x910, LIE + 0x9000);
+    const uint32_t ref = 1 << 22 | 2;
+    poke(LIE + 0x6000 + 0x58, &ref, 4);
+    lie_in_car(true);
+    if (item >= 0) link_goose(item);
+}
+int goose_item() { return game.add(trunk, 0xA73CBBBA, SPACES[1]); }
 
 int bag(int where, std::vector<std::pair<uint32_t, int64_t>> loot) {
     uint32_t slot = 0;
@@ -712,6 +805,102 @@ int main(int, char** args) {
         CHECK(given());
         game.keys.clear(), game.scale = 1, run_for(0.1), tap(KEROSENE_PAD_X);
         CHECK(g->screen.is_open);
+    });
+    test("with an animal or a thing that is no bag in the hands X is the game's", [] {
+        bag(trunk, {{COKE, 3}});
+        load(), option(1, 1), game.lid = 1, run_for(3);
+        const auto given = [] { return run_for(0.5), game.list_ours = false, tap(KEROSENE_PAD_X), run_for(0.3), !game.list_ours && !g->x_ours && !g->screen.is_open && prompt() == ""; };
+        CHECK(g->x_ours);
+        game.in_hands = 0x7777, game.objects.insert(0x7777), game.animal = true;
+        CHECK(given());
+        game.on_body.push_back(0x7778), game.objects.insert(0x7778);  // and a bag on the back
+        CHECK(given());
+        game.bag_first = true;
+        CHECK(given());
+        game.in_hands = 0, game.list_ours = false, run_for(0.5);  // only the bag
+        CHECK(game.list_ours);
+        game.in_hands = 0x7777, game.bag_first = false;
+        game.on_body.clear(), game.animal = false;  // a thing
+        CHECK(given());
+        option(2, 1), game.lid = 0, game.animal = true;  // the closed trunk
+        CHECK(given());
+        game.lid = 1, game.in_hands = 0, run_for(0.5), tap(KEROSENE_PAD_X);
+        CHECK(g->screen.is_open);
+    });
+    test("an animal in the car is shown once, with or without its item", [] {
+        const Entity known{0x0706050403020100, 0x0F0E0D0C0B0A0908}, another{0x8899AABBCCDDEEFF, 0x0011223344556677};
+        CHECK(lying::hash(known) == 0x91903F30 && lying::hash(another) == 0x80668914);
+        bag(trunk, {{COKE, 3}}), put_goose(-1);
+        open_screen(), run_for(0.5);
+        CHECK(sees("BAGS: 1") && sees("ANIMALS: 1") && sees("ANIMAL"));
+        const int item = goose_item();  // read a moment before the game linked it
+        run_for(3);
+        CHECK(sees("ANIMALS: 1"));
+        link_goose(item), run_for(1);
+        CHECK(sees("ANIMALS: 1"));
+        lie_in_car(false), remove_empty(item), run_for(3);
+        CHECK(sees("BAGS: 1") && !sees("ANIMAL"));
+    });
+    test("an animal's name in the game's own words", [] {
+        bag(trunk, {{COKE, 3}}), put_goose(goose_item());
+        open_screen();
+        label_of = [](uint32_t label, char* out, int cap) { return label == 0xA73CBBBA ? snprintf(out, size_t(cap), "Canada Goose (Pristine)") : 0; };
+        run_for(0.5);
+        CHECK(sees("CANADA GOOSE") && sees("PRISTINE") && !sees("(PRISTINE"));
+        label_of = nullptr;
+    });
+    test("an animal is handed over: the very one in the car, and its item goes", [] {
+        for (int way = 0; way < 4; ++way) {
+            if (way) kerosene_addon_shutdown(), world();
+            const int item = way == 1 ? -1 : (bag(trunk, {{COKE, 3}}), goose_item());
+            if (way == 1) bag(trunk, {{COKE, 3}});
+            put_goose(way == 3 ? -1 : item), game.falls = way != 0;
+            open_screen(), run_for(0.5);
+            if (way == 3) link_goose(item), run_for(0.5);
+            tap(KEROSENE_PAD_RIGHT), tap(KEROSENE_PAD_X);
+            CHECK(!g->screen.is_open);
+            run_for(5);
+            CHECK(game.given == (way ? 2 : 1) && game.in_hands == GOOSE && game.body_shown == 1);
+            CHECK(game.spent == (way == 1 ? 0 : 1) && game.nodes[trunk].kids.size() == 1 && !g->has_taking && !g->x_ours);
+            const int again = goose_item();  // stored once more: the game makes a new item
+            game.in_hands = 0, link_goose(again), lie_in_car(true), run_for(3), tap(KEROSENE_PAD_X), run_for(0.3);
+            CHECK(g->screen.is_open && sees("ANIMALS: 1"));
+        }
+    });
+    test("an animal that does not come into the hands is neither lost nor hidden", [] {
+        bag(trunk, {{COKE, 3}}), put_goose(goose_item());
+        game.slips = true;
+        open_screen(), run_for(0.5), tap(KEROSENE_PAD_RIGHT), tap(KEROSENE_PAD_X), run_for(6);
+        CHECK(game.given == 5 && !game.spent && game.nodes[trunk].kids.size() == 2 && said("stays in the trunk") && game.body_shown == 0);
+        game.slips = false, game.lost = true, run_for(1);
+        tap(KEROSENE_PAD_X), run_for(0.3), tap(KEROSENE_PAD_RIGHT), tap(KEROSENE_PAD_X), run_for(6);
+        CHECK(game.body_shown == 1 && !game.spent);  // it lies on the ground
+        lie_in_car(true), run_for(3), tap(KEROSENE_PAD_X), run_for(0.3), tap(KEROSENE_PAD_RIGHT), tap(KEROSENE_PAD_X), run_for(0.5);
+        CHECK(g->has_taking);
+        kerosene_addon_shutdown();
+        CHECK(game.body_shown == 1);
+    });
+    test("no body found: the next X is the game's", [] {
+        bag(trunk, {{COKE, 3}}), goose_item();
+        open_screen(), run_for(2);
+        CHECK(sees("ANIMALS: 1"));
+        tap(KEROSENE_PAD_RIGHT), tap(KEROSENE_PAD_X), run_for(1);
+        CHECK(!game.given && said("game's list") && !g->x_ours && !g->screen.is_open);
+        game.ped.y = -20, run_for(1), game.ped.y = -3, run_for(1);
+        CHECK(g->x_ours);
+    });
+    test("X right after loading waits for the bags, the game does not get it", [] {
+        bag(trunk, {{COKE, 3}});
+        for (int i = 0; i < 3000; ++i) game.add(0, 0x7778);  // much to read
+        load(), option(1, 1), game.lid = 1;
+        for (int i = 0; i < 300 && !g->x_ours; ++i) frame();
+        CHECK(g->x_ours && !g->has_snapshot);
+        tap(KEROSENE_PAD_X);
+        CHECK(!g->screen.is_open && game.list_ours);
+        run_for(8);
+        CHECK(g->screen.is_open);
+        tap(KEROSENE_PAD_B), run_for(3);
+        CHECK(!g->screen.is_open);  // only once
     });
     test("off by default, and only at the open trunk", [] {
         bag(trunk, {{COKE, 3}});

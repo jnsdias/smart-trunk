@@ -8,7 +8,7 @@ struct Texts {
     // The screen of the bags
     const char *browse, *browse_desc, *closed, *closed_desc, *browse_prompt, *space_key, *bag, *title, *count, *thousands, *open, *tidy, *leave, *choose, *back;
     const char *confirm, *quantity, *take, *least_most, *new_bag, *carried_bag, *hands_full, *two_new, *take_bag, *store, *carried_new, *no_room, *full, *empty, *other, *moving;
-    const char *stored, *not_stored, *trunk_full, *not_taken, *not_all_taken, *taken_back, *bag_hidden, *screen_failed;
+    const char *stored, *not_stored, *trunk_full, *not_taken, *not_all_taken, *taken_back, *bag_hidden, *screen_failed, *animal, *animals, *game_list, *not_given;
 };
 
 inline constexpr Texts ENGLISH = {
@@ -45,6 +45,7 @@ inline constexpr Texts ENGLISH = {
     "The bag could not be made. The loot is back in the trunk.",
     "The loot is in a bag you carry, but the bag cannot be seen.",
     "The screen of the bags could not be shown. Is it turned off in Settings > HUD Widgets?",
+    "Animal", "Animals: %d", "Press X again: take it from the game's list.", "The animal stays in the trunk.",
 };
 
 inline constexpr Texts PORTUGUESE = {
@@ -81,6 +82,7 @@ inline constexpr Texts PORTUGUESE = {
     "Não foi possível criar a bolsa. O saque voltou para o porta-malas.",
     "O saque está em uma bolsa que você carrega, mas ela não aparece.",
     "Não foi possível mostrar a tela das bolsas. Ela está desligada em Settings > HUD Widgets?",
+    "Animal", "Animais: %d", "Aperte X de novo: retire pela lista do jogo.", "O animal continua no porta-malas.",
 };
 
 // Several kinds have one name in the game: told apart by what they are worth. $4000, 2000, 1000, 400 and 200.
