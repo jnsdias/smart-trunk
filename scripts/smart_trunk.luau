@@ -1,18 +1,24 @@
--- Smart Trunk 1.1.2 for VISE (Luau, GTA VI 1.0.2.1)
+-- Smart Trunk 1.2.0 for VISE (Luau, GTA VI 1.0.2.1)
 --
 -- Behind your car, trunk open or closed, A (Cross) packs the loot in that trunk into as few bags as possible. The prompt
 -- is dark while there is nothing to tidy. Bags you carry are left alone.
+-- If no bag can be freed (any more), the same loot is put together.
 -- The automatic does the same for all your trunks when you turn it on and when the game starts, and for a trunk you put
 -- a bag into.
+-- With the option "Manage the bags", X at the open trunk opens a screen instead of the game's list: tidy, move loot from
+-- bag to bag, take some of it along, store the bags you carry.
 --   Hold RB (R1) and tap D-pad down twice : turns the automatic on and off.
 --
--- Install: copy smart_trunk.luau to VISE's "scripts" folder and lib/smart_trunk_core.luau to "scripts/lib".
+-- Install: copy smart_trunk.luau to VISE's "scripts" folder and the files of lib to "scripts/lib".
 --
 -- Idea: Jonas. Inventory code adapted from Merge Da Bags 1.0.4 by NaveeleaL (MIT), which credits Maxello1's Stash Bag addon and Kerosene's
--- inventory.cpp (github.com/ACDevkit/Kerosene, MIT) for the layout of the inventory. See LICENSE.
+-- inventory.cpp (github.com/ACDevkit/Kerosene, MIT) for the layout of the inventory. Adding a bag after Real Garages VI by
+-- korpsicle (MIT), carrying one after ViceNET by trevaun23 (MIT). See LICENSE.
 
 local MenuBridge = require("menu_bridge")
 local Core = require("smart_trunk_core")
+local Screen = require("smart_trunk_screen")
+local has_kit, Kit = pcall(require, "ui_kit") -- comes with VISE
 
 -- Hold the first button and tap the second one twice to turn the automatic on and off. A short tap down only shows the
 -- objective and the map. Taken by the game: LB (weapon wheel), RB + right (other character), holding a direction.
@@ -36,6 +42,7 @@ local NO_ENTITY = string.rep("\0", 16)
 local LINES_PER_TICK = 8 -- VISE drops lines when a script logs more than 16 per tick
 local WAIT_AFTER_MOVE = 0.4 -- the game works a transfer off in a queue
 local WAIT_BEFORE_CHECK = 1.5
+local MAX_PASSES = 6 -- of tidying, each one leaves fewer bags or fewer places with the same loot
 local READS_PER_TICK = 150
 local READS_PER_TICK_WATCH = 40
 local MAX_RECORDS = 40000
@@ -52,20 +59,38 @@ local SLOT_TRUNK = 0x23C538BE
 
 local TEXTS = {
     ["en"] = {
-        desc = "Packs the loot in your trunk into as few bags as possible.",
+        desc = "Packs the loot in your trunk into as few bags as possible, or puts the same loot together.",
         auto = "Tidy trunk automatically",
-        auto_desc = "When you turn this on, when the game starts, and whenever you put a bag into a trunk that already holds one.",
+        auto_desc = "Frees bags, or else puts the same loot together: when you turn this on, when the game starts, and when you put a bag into a trunk that already holds one. There is nothing left to do at the trunk then.",
         nothing = "Show \"Nothing to tidy\"",
         nothing_desc = "Off: the prompt at the trunk is only there when something can be tidied.",
         mix = "Mix kinds of loot to free a bag",
         mix_desc = "Off: money, narcotics and jewelry are never put together, even if that takes more bags.",
         movement = "Movement",
         movement_desc = "Your character goes through the bags when you tidy an open trunk. Off: only the loot moves.",
+        browse = "Manage the bags",
+        browse_desc = "X at the open trunk opens a screen instead of the game's list: tidy, move loot between bags, take or store. For when the automatic is off.",
+        browse_prompt = "Trunk bags",
+        keys = {},
+        closed = "Manage the bags with the trunk closed too",
+        closed_desc = "Off: the bags can only be managed while the trunk is open, like the game's own list.",
+        bag = "Bag %d",
+        screen = "Trunk", count = "Bags: %d", thousands = ",", open = "Open", tidy = "Tidy bags", leave = "Close", choose = "Choose", back = "Back",
+        confirm = "Confirm", quantity = "Quantity", take = "Take", least_most = "One / most", new_bag = "New bag",
+        carried_bag = "Carried bag", hands_full = "Two bags carried", two_new = "Two new bags", take_bag = "Take bag", store = "Store carried", carried_new = "Carried bag + new",
+        stored = "Your bags are in the trunk.", not_stored = "Not everything could be stored.", trunk_full = "No room in the trunk.",
+        not_taken = "The loot could not be taken.", not_all_taken = "Not all of the loot could be taken.",
+        taken_back = "The bag could not be made. The loot is back in the trunk.",
+        bag_hidden = "The loot is in a bag you carry, but the bag cannot be seen.",
+        no_room = "No room", empty = "The trunk is empty",
+        other = "Unknown item",
+        list_failed = "The screen of the bags failed",
         shortcut = "Controller shortcut",
         shortcut_desc = "Hold RB and tap D-pad down twice to turn the automatic on or off.",
         prompt = "Tidy bags",
         prompt_nothing = "Nothing to tidy",
         moving = "Moving loot...",
+        grouped = "Same loot put together",
         merged = "Loot packed - bags freed: %d",
         partial = "Loot packed - bags freed: %d. Left alone (size unknown): %s",
         stopped = "Stopped early, no loot lost",
@@ -78,18 +103,36 @@ local TEXTS = {
     ["pt"] = {
         desc = "Junta o saque do porta-malas no menor número de bolsas possível.",
         auto = "Organizar porta-malas automaticamente",
-        auto_desc = "Ao ligar, ao iniciar o jogo e sempre que você guardar uma bolsa num porta-malas que já tem outra.",
+        auto_desc = "Libera bolsas ou, se não der, agrupa os itens iguais: ao ligar, ao iniciar o jogo e ao guardar uma bolsa num porta-malas que já tem outra. Com ele ligado, não há nada a fazer no porta-malas.",
         nothing = "Mostrar \"Nada a organizar\"",
         nothing_desc = "Desligado: o aviso no porta-malas só aparece quando há algo para organizar.",
         mix = "Misturar tipos para liberar bolsa",
         mix_desc = "Desligado: notas, narcóticos e joias nunca são juntados, mesmo que ocupem mais bolsas.",
         movement = "Animação",
         movement_desc = "O personagem mexe nas bolsas ao organizar com o porta-malas aberto. Desligado: só o saque é movido.",
+        browse = "Gerenciar as bolsas",
+        browse_desc = "O X no porta-malas aberto abre uma tela no lugar da lista do jogo: organizar, mover entre bolsas, pegar ou guardar. Para usar com o automático desligado.",
+        browse_prompt = "Bolsas do porta-malas",
+        keys = { alt = "Espaço" },
+        closed = "Gerenciar também com o porta-malas fechado",
+        closed_desc = "Desligado: só dá para gerenciar as bolsas com o porta-malas aberto, como na lista do próprio jogo.",
+        bag = "Bolsa %d",
+        screen = "Porta-malas", count = "Bolsas: %d", thousands = ".", open = "Abrir", tidy = "Organizar", leave = "Sair", choose = "Escolher", back = "Voltar",
+        confirm = "Confirmar", quantity = "Quantidade", take = "Pegar", least_most = "Um / máximo", new_bag = "Nova bolsa",
+        carried_bag = "Na bolsa das costas", hands_full = "Já tem duas bolsas", two_new = "Duas novas bolsas", take_bag = "Pegar bolsa", store = "Guardar as suas", carried_new = "Bolsa das costas + nova",
+        stored = "Suas bolsas estão no porta-malas.", not_stored = "Não foi possível guardar tudo.", trunk_full = "Sem espaço no porta-malas.",
+        not_taken = "Não foi possível pegar o saque.", not_all_taken = "Não foi possível pegar todo o saque.",
+        taken_back = "Não foi possível criar a bolsa. O saque voltou para o porta-malas.",
+        bag_hidden = "O saque está em uma bolsa que você carrega, mas ela não aparece.",
+        no_room = "Sem espaço", empty = "Porta-malas vazio",
+        other = "Item desconhecido",
+        list_failed = "A tela das bolsas falhou",
         shortcut = "Atalho do controle",
         shortcut_desc = "Segure RB e toque duas vezes na seta para baixo para ligar ou desligar o automático.",
         prompt = "Organizar bolsas",
         prompt_nothing = "Nada a organizar",
         moving = "Movendo o saque...",
+        grouped = "Itens iguais agrupados",
         merged = "Saque organizado - bolsas liberadas: %d",
         partial = "Saque organizado - bolsas liberadas: %d. Não movido (tamanho desconhecido): %s",
         stopped = "Interrompido antes do fim, nenhum saque perdido",
@@ -98,17 +141,32 @@ local TEXTS = {
         auto_on = "Porta-malas automático: LIGADO",
         auto_off = "Porta-malas automático: DESLIGADO",
         fault = "Erro, mod desativado. Detalhes em vise.log",
+        names = {
+            -- the words of the game itself
+            ["Jewelry"] = "Joia", ["Precious Jewelry"] = "Joia preciosa", ["Imitation Jewelry"] = "Joia falsa",
+            ["Necklace"] = "Colar", ["Gold"] = "Ouro", ["Marked Bills"] = "Cédulas marcadas", ["Marked Bills (large)"] = "Cédulas marcadas (grandes)",
+            -- several kinds have one name in the game: told apart by what they are worth
+            ["Marked Bills (valuable)"] = "Cédulas marcadas (valiosas)", ["Marked Bills (medium)"] = "Cédulas marcadas (médias)",
+            ["Marked Bills (small)"] = "Cédulas marcadas (pequenas)", ["Marked Bills (tiny)"] = "Cédulas marcadas (miúdas)",
+            ["Jewelry (rare)"] = "Joia (rara)", ["Cash"] = "Dinheiro",
+            ["Cash Stacks"] = "Pilhas de dinheiro", ["Cash Cassette"] = "Cassete de dinheiro", ["Cocaine"] = "Cocaína",
+            ["Half Brick Cocaine"] = "Meio tijolo de cocaína", ["Skimmed Brick of Cocaine"] = "Tijolo de cocaína surrupiado",
+            ["Weed"] = "Maconha", ["Cannabis Vape Oil"] = "Óleo de cannabis para vape", ["Pills"] = "Pílulas",
+            ["Crystal"] = "Metanfetamina", ["Molly"] = "MD", ["Shrooms"] = "Cogumelos", ["Acid"] = "Ácido",
+            ["Anabolics"] = "Anabolizantes",
+        },
     },
 }
 
 local T = TEXTS["en"]
 local auto = false -- until the player turns it on
-local options = { nothing = true, mix = true, movement = true, shortcut = true } -- as in the menu
+local options = { browse = false, closed = false, nothing = true, mix = true, movement = true, shortcut = true } -- as in the menu
 local fault = false -- something is wrong with the game's inventory: the mod stays off until it is reloaded
 local job = nil -- a search through the inventory that is running
 local plan = nil -- moves still to be sent, then the check
 local cars = nil -- where the cars are in the inventory, so that a look into the trunks does not search everything
 local last_inv = nil
+local asked, sizes_off, tags = {}, false, nil -- see ask_sizes
 local watcher = Core.new_watcher()
 local watch_timer = 0
 local tidy_trunks = false -- the automatic was just turned on: all trunks are due once
@@ -116,6 +174,7 @@ local poll_timer = 0
 local pad_was_down = false
 local pad_tap_left = 0 -- time left for the second tap
 local listing = {} -- lines about the bags still to be written
+local trunk_guids = {} -- trunk -> its GUID, also of one without a bag
 local snapshot = nil -- the bags as last seen
 local car = nil -- the car the player stands behind, or else the one last there
 local car_id = nil -- its number in the inventory, from the cards
@@ -130,18 +189,39 @@ local snapshot_visit = nil
 local prompt_off = false -- something about the prompt failed: only the prompt stays off
 local prompt_id = nil
 local prompt_place = nil
+local x_place = nil -- the open trunk whose bags X shows; no prompt of ours then, the game has one for the X
 local prompt_text = nil
 local prompt_bright = nil -- can it be used right now? Dark if not, like the prompts of the game
 local prompt_timer = 0
 local prompt_tries = 0
 local behind_for = 0
 local at_trunk = false
+local screen = nil
+local moving = nil -- loot was moved on the screen: the trunk has to be read again
+local list_off = not has_kit -- the screen failed: A tidies as without the option
+local kit_left = 0 -- the kit is still called for a moment after the screen closed
+-- The bags are managed on the screen, and only there. The automatic leaves nothing to manage.
+local function manages()
+    return options.browse and not auto and not list_off
+end
 local gesture = nil -- the player's character is going through the trunk
+local taking = nil
 local gesture_off = false -- the movement failed: loot is still tidied, only without it
 local message = nil
 local message_left = 0
 local bridge = MenuBridge.new()
 local page = nil
+
+-- The VISE menu keeps the value it shows for an id it knows, whatever the script sends. After a change that did not
+-- come from the menu the row gets its other id: the menu takes it for a new one and shows the right value.
+local function show_auto()
+    local row = page._items_by_id.auto
+    if row.value ~= auto then
+        row.value = auto
+        row.id = row.id == "auto" and "auto_2" or "auto"
+        bridge._dirty = true
+    end
+end
 
 local function log(text)
     vise.log("smart_trunk: " .. text)
@@ -178,6 +258,10 @@ end
 local function say(text)
     message = nil
     log(text)
+    if screen and screen.is_open then
+        screen.note = text
+        return
+    end
     local ok, shown = pcall(notice, text)
     if not (ok and shown) then
         message = text
@@ -186,6 +270,9 @@ local function say(text)
 end
 
 local function busy(text)
+    if screen and screen.is_open then
+        return -- it says so itself
+    end
     message = text
     message_left = 60
 end
@@ -352,6 +439,7 @@ local function start(mode, places)
     local inv = current_inventory()
     if inv ~= last_inv then -- loading screen, other save or other character
         last_inv = inv
+        asked = {}
         cars = nil
         snapshot = nil
         watcher:reset()
@@ -374,13 +462,66 @@ local function start(mode, places)
         end
         stack = { { r = root, i = 0, depth = 0 } }
     end
-    job = { mode = mode, places = places, inv = inv, stack = stack, whole = whole, cars = {}, trunks = {}, found = {}, read = 0 }
+    job = { mode = mode, places = places, inv = inv, stack = stack, whole = whole, cars = {}, trunks = {}, guids = {}, found = {}, read = 0 }
     return not fault
+end
+
+-- The game knows how much of a bag each kind of loot takes. Asked once per kind and save.
+local function ask_sizes(found)
+    for _, bag in ipairs(found) do
+        for _, loot in ipairs(bag.stacks) do
+            local item = loot.item
+            if sizes_off then
+                return
+            elseif not asked[item] then
+                asked[item] = true
+                if not tags then
+                    tags = buffer.create(#Core.SIZE_TAGS * 4)
+                    for i, tag in ipairs(Core.SIZE_TAGS) do
+                        buffer.writeu32(tags, (i - 1) * 4, tag[1])
+                    end
+                end
+                local out = buffer.create(16)
+                local ok, hit = pcall(vise.native.call, "ITEMDATABASE::_ITEMDATABASE_DOES_ITEM_HAVE_ANY_TAG", "u32,buf,i32,buf,u32->b",
+                    item, tags, #Core.SIZE_TAGS, out, 0)
+                local ok2, most = pcall(vise.native.call, "ITEMDATABASE::_ITEMDATABASE_GET_ITEM_MAX_COUNT_IN_SLOT", "u32,u32,u32->i32",
+                    item, SLOT_LOOT, 0)
+                if not ok or not ok2 then
+                    sizes_off = true
+                    log("the game does not tell the sizes: " .. string.sub(tostring(ok and most or hit), 1, 120))
+                    return
+                end
+                local tag = hit == true and Core.SIZE_TAGS[buffer.readu32(out, 0) + 1]
+                local size = tag and tag[2] / Core.BAG_UNITS or nil
+                log(string.format("size of %s: %s, counted with %s until now, at most %s", Core.name(item), tostring(size),
+                    tostring(Core.SIZE[item]), tostring(most)))
+                if size and most * size < 1 then -- the number would be full before the bag, which the planning does not know
+                    Core.SIZE[item] = nil
+                elseif size then
+                    Core.SIZE[item] = size
+                end
+            end
+        end
+    end
 end
 
 local learn -- further down
 
-local function check(found)
+local function say_result(r)
+    if r.stopped then
+        say(T.stopped)
+    elseif r.freed <= 0 and r.grouped then
+        say(T.grouped)
+    elseif r.unknown then
+        say(string.format(T.partial, r.freed, r.unknown))
+    else
+        say(string.format(T.merged, r.freed))
+    end
+end
+
+local make_plan
+local function check(done)
+    local found = done.found
     local p = plan
     local now = Core.totals(found)
     if not Core.same_totals(p.totals, now) then
@@ -401,17 +542,16 @@ local function check(found)
     end
     plan = nil
     watcher:accept(found)
-    local freed = p.bags - #found
-    if p.stopped then
-        say(T.stopped)
-    elseif p.unknown then
-        say(string.format(T.partial, freed, p.unknown))
-    else
-        say(string.format(T.merged, freed))
+    local r = { freed = (p.so_far and p.so_far.freed or 0) + p.bags - #found, grouped = p.grouped or (p.so_far and p.so_far.grouped),
+        unknown = p.unknown, stopped = p.stopped, pass = (p.so_far and p.so_far.pass or 0) + 1 }
+    if p.stopped or r.pass >= MAX_PASSES then
+        say_result(r)
+    else -- on until there is nothing left to do: a freed bag can leave the same loot in two others
+        make_plan({ inv = p.inv, places = p.places, found = found, so_far = r })
     end
 end
 
-local function make_plan(done)
+function make_plan(done)
     local places = done.places
     if places == "trunks" then
         places = {}
@@ -422,14 +562,28 @@ local function make_plan(done)
         end
     end
     local result = Core.plan(done.found, places, not options.mix)
+    if #result.moves == 0 then -- no bag can be freed: at least the same loot together
+        for place in pairs(places) do
+            for _, m in ipairs(Core.regroup(done.found, place, not options.mix)) do
+                table.insert(result.moves, m)
+            end
+        end
+        result.grouped = #result.moves > 0
+    end
     if #result.moves == 0 then
         watcher:accept(done.found)
+        if done.so_far then
+            say_result(done.so_far)
+            return
+        end
         log("trunk checked, nothing to move" .. (result.unknown and ", size unknown: " .. result.unknown or ""))
         return
     end
-    plan = { inv = done.inv, moves = result.moves, unknown = result.unknown, totals = Core.totals(done.found),
-        bags = #done.found, i = 1, wait = 0 }
-    busy(T.moving)
+    plan = { inv = done.inv, moves = result.moves, unknown = result.unknown, grouped = result.grouped, totals = Core.totals(done.found),
+        bags = #done.found, i = 1, wait = 0, places = places, so_far = done.so_far }
+    if not done.so_far then
+        busy(T.moving)
+    end
 end
 
 local function finish()
@@ -439,7 +593,7 @@ local function finish()
         plan = nil
         if done.mode == "watch" then
             auto = false -- would fail every time
-            page:set_toggle("auto", false)
+            show_auto()
         end
         say(T.failed)
         return
@@ -447,10 +601,11 @@ local function finish()
     if done.whole then
         cars = done.cars
     end
+    ask_sizes(done.found)
     if done.mode == "watch" then
         learn(done)
     end
-    snapshot, trunks = done.found, done.trunks
+    snapshot, trunks, trunk_guids = done.found, done.trunks, done.guids
     snapshot_visit = at_trunk and visit or nil
     if done.mode == "watch" then
         local places = watcher:observe(done.found)
@@ -458,7 +613,7 @@ local function finish()
             start("auto", places)
         end
     elseif done.mode == "check" then
-        check(done.found)
+        check(done)
     else
         make_plan(done)
     end
@@ -491,6 +646,7 @@ local function step()
             elseif child then
                 if top.cars and child.slot == SLOT_TRUNK then
                     job.trunks[child.id] = top.r.id
+                    job.guids[child.id] = child.guid
                 end
                 if child.item == ITEM_CARS and not top.cars then
                     table.insert(job.cars, { guid = child.guid, depth = top.depth + 1 })
@@ -507,6 +663,23 @@ end
 -- ---------------------------------------------------------------------------------------------------------------------
 -- Moving
 -- ---------------------------------------------------------------------------------------------------------------------
+
+-- The last transfer, to go on as soon as the game has done it. The fixed times are the most to wait then.
+local sent = nil
+local function sent_done()
+    if not sent then
+        return true
+    end
+    local r = current_inventory() == sent.inv and read_record(sent.inv, sent.guid)
+    if r == false or fault then
+        return false
+    end
+    if not r or r.item ~= sent.item or r.parent_id ~= sent.from or r.quantity <= sent.rest then
+        sent = nil
+        return true
+    end
+    return false
+end
 
 local function send(inv, m)
     -- Look again right before the call: both records must still be what the search saw.
@@ -528,15 +701,19 @@ local function send(inv, m)
     local ok = N("INVENTORY::_INVENTORY_TRANSFER_ITEM", "i32,i32,buf,i64,buf,u32,buf->b",
         inv, inv, m.loot.guid, m.n, m.to.r.guid, SLOT_LOOT, out)
     log(string.format("MOVE %.0fx %s from %s to %s: %s", m.n, Core.name(m.loot.item), m.from.id, m.to.id, tostring(ok)))
+    sent = ok == true and { inv = inv, guid = m.loot.guid, item = now.item, from = now.parent_id, rest = now.quantity - m.n } or nil
     return ok == true
 end
 
 -- One transfer at a time, then a new search that compares the loot with what was there before.
 local function work_off(dt)
     plan.wait -= dt
-    if plan.wait > 0 then
+    plan.time = (plan.time or 0) + dt
+    local soon = plan.sent and plan.time > (plan.i > #plan.moves and 0.2 or 0) and sent_done()
+    if plan.wait > 0 and not soon then
         return
     end
+    plan.sent = false
     local m = plan.moves[plan.i]
     if m and not plan.stopped then
         local ok = send(plan.inv, m)
@@ -545,6 +722,7 @@ local function work_off(dt)
         end
         plan.stopped = not ok
         plan.i += 1
+        plan.sent, plan.time = ok, 0
         plan.wait = (plan.stopped or plan.i > #plan.moves) and WAIT_BEFORE_CHECK or WAIT_AFTER_MOVE
         return
     end
@@ -590,10 +768,10 @@ end
 
 local function gesture_stop()
     if gesture then
-        local ped = gesture.ped
+        local ped, dict = gesture.ped, GESTURE_DICT
         gesture = nil
         if vise.native.handle_valid(ped) then
-            pcall(vise.anim.stop, ped, GESTURE_DICT, GESTURE_CLIP, 0.3)
+            pcall(vise.anim.stop, ped, dict, GESTURE_CLIP, 0.3)
         end
     end
 end
@@ -610,29 +788,37 @@ local function gesture_load()
 end
 
 -- Only at an open trunk and facing the car: nobody rummages through a closed lid or the air.
-local function gesture_start()
+local function gesture_ped()
     if not options.movement or not vise.anim or gesture_off or gesture then
-        return
+        return nil
     end
     local ped = G("PLAYER::PLAYER_PED_ID", "->h")
     if not ped or not vise.native.handle_valid(ped) or not vise.native.handle_valid(car) then
-        return
+        return nil
     end
     local lid = G("VEHICLE::GET_VEHICLE_DOOR_ANGLE_RATIO", "h,i32->f32", car, 5) or 0
     log(string.format("trunk open: %.2f", lid))
     if lid < LID_OPEN then
         log("no movement: trunk closed")
-        return
+        return nil
     end
     local px, py = G("ENTITY::GET_ENTITY_COORDS", "h,b->v3", ped, true)
     local fx, fy = G("ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS", "h,v3->v3", ped, 0, 1, 0)
     local cx, cy = G("ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS", "h,v3->v3", car, 0, 0, 0)
     if not (px and py and fx and fy and cx and cy) then
-        return
+        return nil
     end
     local dx, dy = cx - px, cy - py
     if (fx - px) * dx + (fy - py) * dy < 0.6 * math.sqrt(dx * dx + dy * dy) then -- more than about 50 degrees off
         log("no movement: not facing the car")
+        return nil
+    end
+    return ped
+end
+
+local function gesture_start()
+    local ped = gesture_ped()
+    if not ped then
         return
     end
     local ok, loaded = pcall(vise.anim.has_dict_loaded, GESTURE_DICT)
@@ -666,6 +852,7 @@ local function gesture_update(dt)
 end
 
 local function hide_prompt()
+    x_place = nil
     if prompt_id then
         pcall(vise.gameui.prompt_hide, prompt_id)
     end
@@ -960,6 +1147,7 @@ local function untidy(place)
     end
     if checked.places[place] == nil then
         checked.places[place] = #Core.plan(snapshot, { [place] = true }, not options.mix).moves > 0
+            or #Core.regroup(snapshot, place, not options.mix) > 0
     end
     return checked.places[place]
 end
@@ -1044,9 +1232,1163 @@ local function describe(place)
             for _, stack in ipairs(bag.stacks) do
                 table.insert(loot, string.format("%.0fx %s", stack.quantity, Core.name(stack.item)))
             end
-            table.insert(listing, "  " .. (f and string.format("%.0f %%", f * 100) or "?") .. ": " .. table.concat(loot, ", "))
+            table.insert(listing, string.format("  bag %08X slot %08X ", bag.r.item, bag.r.slot) .. (f and string.format("%.0f %%", f * 100) or "?") .. ": " .. table.concat(loot, ", "))
         end
     end
+end
+
+-- ---------------------------------------------------------------------------------------------------------------------
+-- The screen of the bags, drawn by lib/smart_trunk_screen.luau
+-- ---------------------------------------------------------------------------------------------------------------------
+
+local function tidy(place, on_screen)
+    if not taking and not plan and (not job or job.mode == "watch") then
+        job = nil
+        if start("auto", { [place] = true }) and not on_screen then
+            gesture_start()
+        end
+    end
+end
+
+local function bags_in(place)
+    local bags = {}
+    for _, bag in ipairs(snapshot or {}) do
+        if bag.place == place then
+            table.insert(bags, bag)
+        end
+    end
+    return bags
+end
+
+local function can_browse(place)
+    return manages() and place ~= nil and trunk_guids[place] ~= nil -- also an empty one: bags can be stored there
+end
+
+local function close_list()
+    if screen and screen.is_open then
+        Kit.unfocus(screen)
+    end
+end
+
+-- Takes some loot out of a bag in the trunk. The loot itself is moved. Only the bag is asked for, with the game's own
+-- command for adding an item (its layout: korpsicle, Real Garages VI, MIT), and only if none of the carried ones has room.
+local ADD_NUMBER_AT = 0x3EAE9ED -- in the command's code: the number that the type of a request must have at +0x10
+local CARRY_SLOTS = { 0x2A0DE6F6, 0x42ED18B0 }
+
+local function add_bag(inv, holder, item, slot)
+    local ok, base = pcall(vise.native.call, "VISE::_GAME_IMAGE_BASE", "->u64")
+    base = ok and tonumber(base) or reader.base
+    local b = base and read(base + ADD_NUMBER_AT, 8)
+    if not b or buffer.readu32(b, 0) ~= 0xDF027728 or buffer.readu32(b, 4) ~= 0xD21B3990 then
+        log("take: other version of the game, no bag asked for")
+        return false
+    end
+    local kind = base + ADD_NUMBER_AT - 0x10
+    local r = buffer.create(0x50)
+    buffer.writeu32(r, 0, kind % 4294967296)
+    buffer.writeu32(r, 4, kind // 4294967296)
+    buffer.writeu32(r, 0x08, 0x9E01FDAB) -- the reason: the game's own transfer
+    buffer.writeu32(r, 0x24, item)
+    buffer.writeu32(r, 0x28, 1)
+    buffer.copy(r, 0x2C, holder.guid, 0, 16)
+    buffer.writeu32(r, 0x3C, slot)
+    local ok2, result = pcall(vise.native.call, "INVENTORY::_INVENTORY_ADD_ITEM_BY_GUID", "i32,buf->i32", inv, r)
+    log(string.format("take: asked for bag %08X at slot %08X: %s %s", item, slot, tostring(ok2),
+        type(result) == "number" and string.format("%08X", result % 4294967296) or string.sub(tostring(result), 1, 150)))
+    return ok2
+end
+
+local function holders(inv)
+    local all = {}
+    for _, slot in ipairs(SLOTS_CHARACTER) do
+        local who = find_guid(inv, buffer.create(32), ITEM_CHARACTER, slot)
+        local at = who and find_guid(inv, who, 0xADD53A2D, 0x5E21B84F)
+        local r = at and read_record(inv, at)
+        local seen = false
+        for _, h in ipairs(all) do
+            seen = seen or (r ~= nil and h.id == r.id)
+        end
+        if r and not seen then
+            table.insert(all, r)
+        end
+    end
+    return all
+end
+
+local function carried_bags(inv)
+    local bags = {}
+    for i, h in ipairs(holders(inv)) do
+        for k = 0, math.min(h.kids, 8) - 1 do
+            local r = read_child(inv, h.guid, k)
+            local bag = r and read_bag(inv, r, false, i)
+            if bag then
+                table.insert(bags, bag)
+            end
+        end
+    end
+    return bags
+end
+
+local function describe_carried(what, bags)
+    log("take: " .. what .. ", carried bags: " .. #bags)
+    for _, bag in ipairs(bags) do
+        local loot = {}
+        for _, s in ipairs(bag.stacks) do
+            table.insert(loot, string.format("%.0fx %s", s.quantity, Core.name(s.item)))
+        end
+        log(string.format("take:   %s item %08X slot %08X holder %d: %s", bag.id, bag.r.item, bag.r.slot, bag.holder, table.concat(loot, ", ")))
+    end
+end
+
+-- A row of the screen can be made of several records: how many to move of each
+local function split(row, n)
+    local parts = {}
+    for _, s in ipairs(row.parts) do
+        local some = math.min(s.quantity, n)
+        if some > 0 then
+            table.insert(parts, { loot = s, n = some })
+            n -= some
+        end
+    end
+    return parts
+end
+
+-- Takes loot along: first into the bags that are carried, the rest into new ones, never more than the two the game allows.
+local function take(row, from, n, whole)
+    if taking or plan or fault then
+        return
+    end
+    local inv = current_inventory()
+    local held = inv and holders(inv) or {}
+    if #held ~= 1 then
+        log("take: places to carry a bag: " .. #held)
+        say(T.not_taken)
+        return
+    end
+    log(whole and "take: a whole bag" or string.format("take: %dx %s of %.0f", n, Core.name(row.item), row.quantity))
+    describe_carried("before", carried_bags(inv))
+    taking = { inv = inv, holder = held[1], from = from, size = Core.SIZE[row.item] or 1, parts = split(row, n), left = n,
+        used = {}, new = {}, time = 0, step = "next", whole = whole }
+end
+
+-- All of a bag into a new one on the character's back; the game removes the empty one from the trunk
+local function take_bag(bag)
+    local row = { parts = {}, quantity = 0 }
+    for _, r in ipairs(bag.stacks) do
+        for _, part in ipairs(r.parts) do
+            table.insert(row.parts, part)
+            row.quantity += part.quantity
+        end
+    end
+    take(row, bag, row.quantity, true)
+end
+
+-- A carried bag is an item and an object on the character's back. Making the object and linking the two as ViceNET does
+-- (trevaun23, MIT).
+local BAG_MODEL, BAG_CONFIG = "0xCC8B2EC5037E818D", 0xF381087C
+local PLACES = { 0x831E3BE5, 0xC9843C43 } -- where the game itself hangs them: human_duffle_back, the second at human_left_hand
+local BAGS_CARRIED, IS_CARRIED = "0x0A39FD3BB0CC7794", "0x744F16C49CD74411" -- (ped) -> number, (object) -> bool
+
+local function Q(name, sig, ...)
+    local ok, a, b = pcall(vise.native.call, name, sig, ...)
+    if not ok then
+        log("take: " .. name .. " failed: " .. string.sub(tostring(a), 1, 150))
+        return nil
+    end
+    return a, b
+end
+
+local function on_back(ped)
+    local thing = Q("PED::_GET_FIRST_ENTITY_PED_IS_CARRYING", "h->h", ped)
+    return valid(thing) and thing or nil
+end
+
+local function is_carried(ped, t)
+    if on_back(ped) == t.object then
+        return true
+    end
+    local count = t.count and Q(BAGS_CARRIED, "h->i32", ped)
+    return count ~= nil and count > t.count
+end
+
+local function next_step(t, step)
+    t.step, t.time = step, 0
+end
+
+-- The loot must not stay in a bag nobody can see: back to where it was
+local function show_failed(t, why)
+    log("take: the bag cannot be seen: " .. why)
+    if t.request then
+        Q("VISE::_CREATE_RELEASE", "u32->", t.request)
+    end
+    if valid(t.object) then -- our own, nothing is in it
+        Q("ENTITY::DELETE_ENTITY", "buf->", buffer.fromstring(t.object))
+    end
+    t.request, t.object, t.back = nil, nil, {}
+    for _, bag in ipairs(carried_bags(t.inv)) do
+        for _, hidden in ipairs(t.show) do
+            if hidden.id == bag.id then
+                for _, loot in ipairs(bag.stacks) do
+                    table.insert(t.back, { loot = loot, bag = bag })
+                end
+            end
+        end
+    end
+    if not read_record(t.inv, t.from.r.guid) then -- the game removed the emptied bag from the trunk: a new one there
+        local hidden = {}
+        for _, bag in ipairs(carried_bags(t.inv)) do
+            for _, shown in ipairs(t.show) do
+                if shown.id == bag.id then
+                    table.insert(hidden, bag)
+                end
+            end
+        end
+        taking = { inv = t.inv, bags = hidden, place = { guid = t.from.r.parent, id = t.from.place }, emptied = {}, time = 0,
+            step = "store", back_again = true }
+        return
+    end
+    next_step(t, "back")
+end
+
+local function show_bag(t)
+    local ped = N("PLAYER::PLAYER_PED_ID", "->h")
+    if fault or not valid(ped) then
+        taking = nil
+        return
+    end
+    if t.step == "show" then
+        t.object = nil
+        if #t.show == 0 then
+            describe_carried("done", carried_bags(t.inv))
+            taking = nil
+            if t.left > 0 then
+                say(T.not_all_taken)
+            end
+            return
+        end
+        t.count = Q(BAGS_CARRIED, "h->i32", ped)
+        local ok, x, y, z = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", ped, false)
+        t.request = ok and Q("VISE::_CREATE_OBJECT_TRACKED", "u64,v3,b->u32", BAG_MODEL, x, y, z + 1.2, false) or 0
+        log(string.format("take: object asked for: %s, bags on the character: %s", tostring(t.request), tostring(t.count)))
+        if t.request == 0 then
+            t.request = nil
+            show_failed(t, "no object asked for")
+            return
+        end
+        Q("TASK::_REQUEST_CARRIABLE_CONFIG", "u32,h->", BAG_CONFIG, ped)
+        t.tries = on_back(ped) and 1 or 0 -- one hangs there already: begin with the second place
+        t.last_try = t.tries + 4
+        next_step(t, "object")
+    elseif t.step == "object" then
+        local state, object = Q("VISE::_CREATE_RESULT", "u32->i32,h", t.request)
+        if state == 2 and valid(object) then
+            t.object = object
+            Q("VISE::_CREATE_RELEASE", "u32->", t.request)
+            t.request = nil
+            Q("ENTITY::SET_ENTITY_AS_MISSION_ENTITY", "h,b,b->", object, true, true)
+            next_step(t, "config")
+        elseif state ~= 1 or t.time > 8 then
+            show_failed(t, "object state " .. tostring(state))
+        end
+    elseif t.step == "config" then
+        if Q("TASK::_HAS_REQUESTED_CARRIABLE_CONFIG_LOADED", "u32,h->b", BAG_CONFIG, ped) == true then
+            t.place = PLACES[t.tries % 2 + 1]
+            Q("TASK::TASK_CARRIABLE", "h,u32,h,u32,i32->", t.object, BAG_CONFIG, ped, t.place, 0)
+            t.tries += 1
+            next_step(t, "carry")
+        elseif t.time > 5 then
+            show_failed(t, "the way to carry it did not load")
+        end
+    elseif t.step == "carry" then
+        if is_carried(ped, t) then
+            local bag = table.remove(t.show, 1)
+            Q("INVENTORY::_SET_ITEM_FOR_ENTITY", "i32,h,buf->", t.inv, t.object, bag.r.guid)
+            log(string.format("take: carried at %08X after %.2f s, linked with %s, bags on the character: %s, object: %s", t.place, t.time,
+                bag.id, tostring(Q(BAGS_CARRIED, "h->i32", ped)), tostring(Q(IS_CARRIED, "h->b", t.object))))
+            next_step(t, "linked")
+        elseif t.time > 1.5 then
+            if t.tries >= t.last_try then
+                show_failed(t, string.format("not carried, bags on the character: %s, object: %s",
+                    tostring(Q(BAGS_CARRIED, "h->i32", ped)), tostring(Q(IS_CARRIED, "h->b", t.object))))
+            else
+                next_step(t, "config")
+            end
+        end
+    elseif t.time > (#t.show > 0 and 0.5 or 0.05) then
+        next_step(t, "show") -- the next one, if any
+    end
+end
+
+-- The bags the character carries, as far as they hold loot only
+local function own_bags(inv)
+    local all, list = inv and carried_bags(inv) or {}, {}
+    for _, bag in ipairs(all) do
+        if #bag.stacks > 0 and bag.r.kids == #bag.stacks then
+            table.insert(list, bag)
+        end
+    end
+    return list, #all
+end
+
+local function children(inv, guid)
+    local r, list = read_record(inv, guid), {}
+    for i = 0, r and math.min(r.kids, 64) - 1 or -1 do
+        table.insert(list, read_child(inv, guid, i))
+    end
+    return list
+end
+
+local GET_ITEM_OF = "0x55B7A478431ADA8F" -- (entity, address of the inventory, address of the item's GUID)
+local function item_of(thing)
+    local inv, guid = buffer.create(16), buffer.create(32)
+    local ok = pcall(vise.native.call, GET_ITEM_OF, "h,buf,buf->", thing, inv, guid)
+    return ok and guid_text(guid, 0) or nil
+end
+
+-- slotid_trunk_slot_0 to _5: each space of a trunk is a slot of its own. A trunk has two or six of them.
+local SPACES = { 0x4161789E, 0x334BDC73, 0x56FC23D3, 0x487186BE, 0x7A26EA28, 0x69D54985 }
+local SIX_SPACES = 0xD9F82267 -- the item of a trunk with six
+
+local function free_space(trunk, inside)
+    local used, many = {}, trunk ~= nil and trunk.item == SIX_SPACES
+    for _, child in ipairs(inside) do
+        used[child.slot] = true
+        many = many or (table.find(SPACES, child.slot) or 0) > 2
+    end
+    for i = 1, many and 6 or 2 do
+        if not used[SPACES[i]] then
+            return SPACES[i]
+        end
+    end
+    return nil
+end
+
+-- Into the room the bags in the trunk still have. All of it into one bag, the one that has most of the same loot and then
+-- the fullest; with `spread` into several, to the same loot first. nil if not all of it fits.
+local function into_bags(inv, inside, bag, spread)
+    local others, moves, need = {}, {}, Core.fill(bag)
+    if not need then
+        return nil
+    end
+    for _, child in ipairs(inside) do
+        local other = child.kids > 0 and read_bag(inv, child, true)
+        local f = other and Core.fill(other)
+        if f then
+            local has, same = {}, 0
+            for _, loot in ipairs(other.stacks) do
+                has[loot.item] = true
+            end
+            for _, loot in ipairs(bag.stacks) do
+                same += has[loot.item] and 1 or 0
+            end
+            table.insert(others, { bag = other, free = 1 - f, has = has, same = same })
+        end
+    end
+    table.sort(others, function(a, b)
+        if a.same ~= b.same then
+            return a.same > b.same
+        elseif a.free ~= b.free then
+            return a.free < b.free
+        end
+        return a.bag.id < b.bag.id
+    end)
+    for _, o in ipairs(others) do
+        if o.free + 0.000001 >= need then
+            for _, loot in ipairs(bag.stacks) do
+                table.insert(moves, { loot = loot, from = bag, to = o.bag, n = loot.quantity })
+            end
+            return moves
+        end
+    end
+    if not spread then
+        return nil
+    end
+    local order = table.clone(bag.stacks)
+    table.sort(order, function(a, b)
+        local x, y = Core.SIZE[a.item], Core.SIZE[b.item]
+        if x ~= y then
+            return x > y
+        end
+        return a.id < b.id
+    end)
+    for _, loot in ipairs(order) do
+        local size, left = Core.SIZE[loot.item], loot.quantity
+        for pass = 1, 2 do
+            for _, o in ipairs(others) do
+                local n = (pass == 2 or o.has[loot.item]) and math.min(left, math.floor(o.free / size + 0.0001)) or 0
+                if n > 0 then
+                    table.insert(moves, { loot = loot, from = bag, to = o.bag, n = n })
+                    o.free -= n * size
+                    o.has[loot.item] = true
+                    left -= n
+                end
+            end
+        end
+        if left > 0 then
+            return nil
+        end
+    end
+    return moves
+end
+
+-- Puts the bags of the character into the trunk: into a bag there that has the room for it, or into a new
+-- one if there is a space, or shared out among several. Then the empty one goes.
+local function store(place)
+    if taking or plan or fault then
+        return
+    end
+    local inv = current_inventory()
+    local bags = own_bags(inv)
+    local guid = trunk_guids[place]
+    if #bags == 0 or not guid then
+        return
+    end
+    describe_carried("store", bags)
+    taking = { inv = inv, bags = bags, place = { guid = guid, id = place }, emptied = {}, time = 0, step = "store" }
+    local ped = N("PLAYER::PLAYER_PED_ID", "->h")
+    local thing = valid(ped) and on_back(ped)
+    if thing then
+        taking.thing, taking.thing_id = thing, item_of(thing)
+        log("store: on the back: " .. tostring(taking.thing_id))
+        table.sort(bags, function(a, b) -- the one that can be reached first
+            local x, y = a.id == taking.thing_id, b.id == taking.thing_id
+            if x ~= y then
+                return x
+            end
+            return a.id < b.id
+        end)
+    end
+end
+
+-- Takes the object of an emptied bag off the back; true if there was one
+local function take_off(t)
+    local ped = N("PLAYER::PLAYER_PED_ID", "->h")
+    local thing = not fault and valid(ped) and on_back(ped) or nil
+    local id = thing and (thing == t.thing and t.thing_id or item_of(thing))
+    if not id or not t.emptied[id] then
+        log("store: stays on the back: " .. tostring(id))
+        return false
+    end
+    log("store: takes the empty bag off the back: " .. id)
+    Q("ENTITY::SET_ENTITY_AS_MISSION_ENTITY", "h,b,b->", thing, true, true)
+    Q("ENTITY::DELETE_ENTITY", "buf->", buffer.fromstring(thing))
+    t.emptied[id] = nil
+    return true
+end
+
+local function nothing_on_back()
+    local ped = N("PLAYER::PLAYER_PED_ID", "->h")
+    return not fault and valid(ped) and on_back(ped) == nil
+end
+
+local function store_step(t)
+    if t.step == "store" then
+        t.bag = table.remove(t.bags, 1)
+        if not t.bag then
+            next_step(t, t.full and "not_stored" or "clear")
+            return
+        end
+        if t.back_again then
+            next_step(t, "place")
+            return
+        end
+        local trunk, inside = read_record(t.inv, t.place.guid), children(t.inv, t.place.guid)
+        if free_space(trunk, inside) or into_bags(t.inv, inside, t.bag, true) then
+            next_step(t, "place")
+        else
+            t.full = true
+            log("store: no space in the trunk " .. (trunk and string.format("%08X", trunk.item) or "?"))
+            next_step(t, "store") -- the other bag may still fit
+        end
+    elseif t.step == "place" then
+        local trunk, inside = read_record(t.inv, t.place.guid), children(t.inv, t.place.guid)
+        t.slot, t.known = free_space(trunk, inside), {}
+        t.sending = into_bags(t.inv, inside, t.bag, not t.slot) -- a space is only taken if no bag has the room
+        if t.sending then
+            log("store: into the bags that are there, transfers: " .. #t.sending)
+            next_step(t, "into")
+            return
+        end
+        for _, child in ipairs(inside) do
+            t.known[child.id] = true
+        end
+        if t.slot then
+            t.kinds = { t.bag.r.item, 0x8C703474 }
+            next_step(t, add_bag(t.inv, t.place, table.remove(t.kinds, 1), t.slot) and "trunk_bag" or "not_stored")
+            return
+        end
+        next_step(t, "not_stored") -- somebody else was quicker
+    elseif t.step == "trunk_bag" then
+        for _, child in ipairs(children(t.inv, t.place.guid)) do
+            if not t.known[child.id] then
+                log(string.format("store: new bag %s, item %08X slot %08X after %.2f s", child.id, child.item, child.slot, t.time))
+                local to = { r = child, id = child.id, place = t.place.id }
+                t.sending = {}
+                for _, loot in ipairs(t.bag.stacks) do
+                    table.insert(t.sending, { loot = loot, from = t.bag, to = to, n = loot.quantity })
+                end
+                next_step(t, "into")
+                return
+            end
+        end
+        if t.time > 3 then
+            if #t.kinds > 0 and add_bag(t.inv, t.place, table.remove(t.kinds, 1), t.slot) then
+                t.time = 0
+            else
+                next_step(t, "not_stored")
+            end
+        end
+    elseif t.step == "into" then
+        if t.time > 0.15 or sent_done() then
+            t.time = 0
+            local move = table.remove(t.sending, 1)
+            if not move then
+                next_step(t, "emptied")
+            elseif not send(t.inv, move) then
+                next_step(t, "not_stored")
+            end
+        end
+    elseif t.step == "emptied" then
+        if t.time > 0.05 then
+            local r = read_record(t.inv, t.bag.r.guid)
+            if r and t.time <= 0.6 then -- the game removes the empty bag itself, only then is there no need to wait
+                return
+            end
+            if r and r.kids > 0 and r.id == t.bag.id then
+                if t.time > 3 then
+                    log("store: the carried bag is not empty")
+                    next_step(t, "not_stored")
+                end
+                return
+            end
+            log("store: the carried bag " .. (r and "is empty" or "is gone"))
+            t.emptied[t.bag.id] = true
+            next_step(t, "off")
+        end
+    elseif t.step == "off" then
+        if t.time > 0.3 or nothing_on_back() then
+            take_off(t)
+            next_step(t, "store")
+        end
+    elseif t.time > 0.3 or nothing_on_back() then -- "clear" and "not_stored": whatever empty bag is still there
+        t.cleared = (t.cleared or 0) + 1
+        if t.cleared <= 3 and take_off(t) then
+            t.time = 0
+            return
+        end
+        describe_carried("stored", carried_bags(t.inv))
+        taking = nil
+        say(t.step == "clear" and (t.back_again and T.taken_back or T.stored) or t.back_again and T.bag_hidden or t.full and T.trunk_full or T.not_stored)
+    end
+end
+
+local function update_take(dt)
+    if not taking then
+        return
+    end
+    local t = taking
+    t.time += dt
+    if fault or current_inventory() ~= t.inv then
+        taking = nil
+        return
+    end
+    if t.bags then
+        store_step(t)
+    elseif t.step == "next" then
+        local bags = carried_bags(t.inv)
+        local to, room = nil, 0
+        for _, bag in ipairs(bags) do
+            local f = Core.fill(bag)
+            local fits = f and not t.used[bag.id] and not t.whole and math.floor((1 - f) / t.size + 0.0001) or 0
+            if fits > room then
+                to, room = bag, fits
+            end
+        end
+        if t.whole and t.new[1] then
+            t.to, t.sending = t.new[1], {}
+            local free = 1
+            for _, part in ipairs(t.parts) do -- all of it, unless the game had put more than 100 % into the bag
+                local size = Core.SIZE[part.loot.item]
+                local some = math.min(part.n, math.floor(free / size + 0.0001))
+                if some > 0 then
+                    table.insert(t.sending, { loot = part.loot, n = some })
+                    free -= some * size
+                    t.left -= some
+                end
+            end
+            t.last = true
+            next_step(t, "send")
+        elseif t.left > 0 and to then
+            t.to, t.used[to.id], t.sending = to, true, {}
+            room = math.min(room, t.left)
+            t.left -= room
+            while room > 0 do
+                local part = t.parts[1]
+                local some = math.min(part.n, room)
+                table.insert(t.sending, { loot = part.loot, n = some })
+                part.n -= some
+                room -= some
+                if part.n == 0 then
+                    table.remove(t.parts, 1)
+                end
+            end
+            next_step(t, "send")
+        elseif t.left > 0 and #bags < 2 then
+            t.known, t.slot = {}, CARRY_SLOTS[1]
+            for _, bag in ipairs(bags) do
+                t.known[bag.id] = true
+                if bag.r.slot == CARRY_SLOTS[1] then
+                    t.slot = CARRY_SLOTS[2]
+                end
+            end
+            t.kinds = { t.from.r.item, 0x8C703474 } -- the second is the game's plain stash bag
+            if add_bag(t.inv, t.holder, table.remove(t.kinds, 1), t.slot) then
+                next_step(t, "bag")
+            else
+                next_step(t, "moved")
+            end
+        else
+            next_step(t, "moved")
+        end
+    elseif t.step == "bag" then
+        for _, bag in ipairs(carried_bags(t.inv)) do
+            if not t.known[bag.id] then
+                log(string.format("take: new bag %s after %.2f s", bag.id, t.time))
+                table.insert(t.new, bag)
+                next_step(t, "next")
+                return
+            end
+        end
+        if t.time > 3 then
+            if #t.kinds > 0 and add_bag(t.inv, t.holder, table.remove(t.kinds, 1), t.slot) then
+                t.time = 0
+            else
+                log("take: no bag came")
+                next_step(t, "moved")
+            end
+        end
+    elseif t.step == "send" then
+        if t.time > 0.15 or sent_done() then -- one at a time
+            t.time = 0
+            local part = table.remove(t.sending, 1)
+            if not part then
+                next_step(t, "settle")
+            elseif send(t.inv, { loot = part.loot, from = t.from, to = t.to, n = part.n }) then
+                t.sent = true
+            else
+                t.left += part.n
+                t.failed = true
+                next_step(t, "moved")
+            end
+        end
+    elseif t.step == "settle" then
+        if t.time > 0.6 or (t.time > 0.05 and sent_done()) then
+            next_step(t, t.last and "moved" or "next")
+        end
+    elseif t.step == "moved" then
+        if t.time > 0.6 or (t.time > 0.05 and sent_done()) then
+            describe_carried("moved", carried_bags(t.inv))
+            local ped = N("PLAYER::PLAYER_PED_ID", "->h")
+            if not t.sent then
+                taking = nil
+                say(T.not_taken)
+                return
+            end
+            t.show = t.new
+            if #t.new == 0 and valid(ped) and not on_back(ped) then
+                t.show = { t.to } -- carried, but nothing to be seen: left from before
+            end
+            next_step(t, "show")
+        end
+    elseif t.step == "back" then
+        if t.time > 0.15 or sent_done() then
+            t.time = 0
+            local part = table.remove(t.back, 1)
+            if part and not send(t.inv, { loot = part.loot, from = part.bag, to = t.from, n = part.loot.quantity }) then
+                t.stuck = true
+            elseif not part then
+                taking = nil
+                say(t.stuck and T.bag_hidden or T.taken_back)
+            end
+        end
+    else
+        show_bag(t)
+    end
+end
+
+-- -> at most, how many of them fit into the carried bags, how many into one new bag, whether a new one is out of the question
+local function take_room(loot)
+    local inv = current_inventory()
+    local size = Core.SIZE[loot.item]
+    if not inv or not size or size <= 0 then
+        return 0, 0, 0, false
+    end
+    local bags = carried_bags(inv)
+    local carried = 0
+    for _, bag in ipairs(bags) do
+        local f = Core.fill(bag)
+        carried += f and math.max(math.floor((1 - f) / size + 0.0001), 0) or 0
+    end
+    local one = math.floor(1 / size + 0.0001)
+    return carried + math.max(2 - #bags, 0) * one, carried, one, #bags >= 2
+end
+
+-- Of one name in the game, but not worth the same: $4000, 2000, 1000, 400 and 200, the large ones also take twice the room
+local KINDS = {
+    [0x20B875FC] = "Marked Bills (large)", [0x38AA25DF] = "Marked Bills (valuable)", [0x0E75D177] = "Marked Bills (medium)",
+    [0x4D394EFD] = "Marked Bills (small)", [0xFAEF2A6A] = "Marked Bills (tiny)", [0xC7E59BAC] = "Jewelry (rare)",
+}
+local function loot_name(item)
+    local name = KINDS[item] or Core.NAMES[item] or T.other
+    return T.names and T.names[name] or name
+end
+
+-- What loot is worth: the most that any buyer pays, which is also what the game's own list of a bag adds up. Only read,
+-- from the game's sorted table of the buyers' prices: entries of an item and its prices, each a list of currency and amount.
+local PRICES_AT, PRICES_TABLE, PRICES_COUNT, CASH = 0xABB9AA8, 0x60, 0x68, 0x7C407083
+local prices, prices_table, prices_count = {}, nil, nil -- item -> dollars, false if there is none
+
+local function read_price(item)
+    if not prices_table then
+        local ok, base = pcall(vise.native.call, "VISE::_GAME_IMAGE_BASE", "->u64")
+        base = ok and tonumber(base) or reader.base
+        local at = base and is_image(base) and read(base + PRICES_AT, 8)
+        local head = at and read(u64(at, 0) + PRICES_TABLE, 16)
+        if not head then
+            return nil
+        end
+        prices_table, prices_count = u64(head, 0), buffer.readu16(head, PRICES_COUNT - PRICES_TABLE)
+    end
+    local low, high = 0, prices_count - 1
+    while low <= high do
+        local middle = (low + high) // 2
+        local entry = read(prices_table + middle * 0x28, 0x28)
+        if not entry then
+            return nil
+        end
+        local key = buffer.readu32(entry, 0)
+        if key == item then
+            local most = 0
+            local n = math.min(buffer.readu16(entry, 0x20), 32)
+            local list = n > 0 and read(u64(entry, 0x18), n * 0x30)
+            for i = 0, list and n - 1 or -1 do
+                local cost = buffer.readu16(list, i * 0x30 + 0x18) > 0 and read(u64(list, i * 0x30 + 0x10), 8)
+                if cost and buffer.readu32(cost, 0) == CASH then
+                    most = math.max(most, buffer.readu32(cost, 4))
+                end
+            end
+            return most > 0 and most < 1000000 and most or nil
+        elseif key < item then
+            low = middle + 1
+        else
+            high = middle - 1
+        end
+    end
+    return nil
+end
+
+-- One a tick: some twenty small reads
+local function update_prices()
+    if not manages() or not snapshot or not vise.memory or not vise.memory.read then
+        return
+    end
+    for _, bag in ipairs(snapshot) do
+        for _, s in ipairs(bag.stacks) do
+            if prices[s.item] == nil then
+                local ok, price = pcall(read_price, s.item)
+                prices[s.item] = ok and price or false
+                log(string.format("worth of %s: %s", Core.name(s.item), tostring(ok and price or price or "unknown")))
+                return
+            end
+        end
+    end
+end
+
+-- "$4.340"
+local function money(amount)
+    local text = string.format("%.0f", amount)
+    local out = string.gsub(string.reverse(string.gsub(string.reverse(text), "(%d%d%d)", "%1" .. T.thousands)), "^%" .. T.thousands, "")
+    return "$" .. out
+end
+
+-- The most valuable first, as in the game's own list; what is worth the same stays as it was
+local function by_worth(list)
+    for i, x in ipairs(list) do
+        x.at = i
+    end
+    table.sort(list, function(a, b)
+        if a.worth ~= b.worth then
+            return a.worth > b.worth
+        end
+        return a.at < b.at
+    end)
+end
+
+-- On the screen: several records of the same loot are one row. The bags keep their places, and so their numbers, until
+-- the screen is opened again.
+local places = {}
+local function rows_in(place)
+    local bags = {}
+    for _, bag in ipairs(bags_in(place)) do
+        local rows, by = {}, {}
+        for _, s in ipairs(bag.stacks) do
+            local id = s.item
+            local row = by[id]
+            if not row then
+                row = { id = id, item = s.item, quantity = 0, parts = {} }
+                by[id] = row
+                table.insert(rows, row)
+            end
+            row.quantity += s.quantity
+            table.insert(row.parts, s)
+        end
+        local sum = 0
+        for _, row in ipairs(rows) do
+            row.worth = (prices[row.item] or 0) * row.quantity
+            sum += row.worth
+        end
+        by_worth(rows)
+        table.insert(bags, setmetatable({ stacks = rows, worth = sum }, { __index = bag }))
+    end
+    by_worth(bags)
+    if next(places) then
+        table.sort(bags, function(a, b)
+            return (places[a.id] or 2000 + a.at) < (places[b.id] or 2000 + b.at)
+        end)
+    end
+    for i, bag in ipairs(bags) do
+        places[bag.id] = places[bag.id] or 1000 + i
+    end
+    return bags
+end
+
+-- The HUD and the game's own prompts would show through the screen. Only what was hidden here is shown again.
+-- While a reason to disable the controls is set, the game listens to looking around and its menu buttons only (its own
+-- scripts do this too), so "Open" on the trunk is not offered. The kit's list of blocked controls lacks the HUD's.
+local HUD_CONTROLS = { 0xCF8A4ECA, 0x0F39B3D4, 0x5FEF1B6D, 0xCF0B11DE, 0x51AA7A35 } -- reveal HUD, radar: select, simple, expanded, regular
+local CONTROLS_OFF, CONTROLS_ON = "0x72B00F2F7F2ACB0B", "0xB715BE854CEFEE53"
+local hud_hidden, controls_off = false, false
+local tried = {}
+
+local function quiet(name, sig, ...)
+    local ok, why = pcall(vise.native.call, name, sig, ...)
+    if not ok and not tried[name] then
+        tried[name] = true
+        log("HUD: " .. name .. " failed: " .. string.sub(tostring(why), 1, 150))
+    end
+    return ok
+end
+
+local function show_hud(on)
+    quiet("0xE51744387071BD00", "b->", on) -- HUD::_SET_HUD_ENABLED
+    quiet("MAP::_SET_SHOW_MINIMAP_OVERRIDE", "b->", on)
+end
+
+local function disable_controls(off)
+    if off ~= controls_off then
+        controls_off = off -- the game counts: exactly one back for each
+        quiet(off and CONTROLS_OFF or CONTROLS_ON, "u32->", vise.joaat("smart_trunk"))
+        log("controls " .. (off and "for menus only" or "back"))
+    end
+end
+
+-- Every tick
+local function hide_hud(hidden)
+    if hidden or kit_left > 0 then -- a moment longer: the button may still be held
+        for _, control in ipairs(HUD_CONTROLS) do
+            quiet("PAD::DISABLE_CONTROL_ACTION", "i32,u32,b->", 0, control, false)
+        end
+    end
+    if hidden then
+        show_hud(false)
+    end
+    if hidden ~= hud_hidden then
+        hud_hidden = hidden
+        if not hidden then
+            show_hud(true)
+        end
+        disable_controls(hidden)
+        log("HUD " .. (hidden and "hidden" or "shown again"))
+    end
+end
+
+-- The work goes on behind the screen, then the bags are read again
+local function wait_for_it()
+    moving = { time = 1, parts = {}, wait = true }
+end
+
+-- What opened the screen tells which buttons it names first; after that the kit knows.
+local function tell_device()
+    local function any(read, names)
+        for _, name in ipairs(names) do
+            local ok, down = pcall(read, name)
+            if ok and down == true then
+                return true
+            end
+        end
+        return false
+    end
+    if any(vise.input.is_down, { "SPACE", "RETURN", "E", "F" }) then -- first: keys can be passed on as buttons of a pad
+        Kit.input.set_device("keyboard")
+    elseif any(vise.input.pad_is_down, { "A", "X" }) then
+        Kit.input.set_device("pad")
+    end
+end
+
+local function show_screen(place)
+    tell_device()
+    Kit.input.bind("back", { "ESCAPE", "BACK" }, nil, "Esc")
+    if not screen then
+        screen = Screen.new(Kit, T, {
+            fill = Core.fill,
+            key = function(name)
+                local ok, down = pcall(vise.input.is_down, name)
+                return ok and down == true
+            end,
+            size = function(item) return Core.SIZE[item] end,
+            name = loot_name,
+            price = function(item) return prices[item] or nil end,
+            money = money,
+            bags = function() return rows_in(screen.place) end,
+            can_tidy = function() return untidy(screen.place) end,
+            tidy = function()
+                tidy(screen.place, true)
+                wait_for_it()
+            end,
+            carried = function()
+                local own, all = own_bags(current_inventory())
+                return #own, all
+            end,
+            whole = function(bag) return Core.fill(bag) ~= nil and bag.r.kids == #getmetatable(bag).__index.stacks end,
+            take_bag = function(bag)
+                take_bag(bag)
+                wait_for_it()
+            end,
+            store = function()
+                store(screen.place)
+                wait_for_it()
+            end,
+            has_space = function()
+                local inv, guid = current_inventory(), trunk_guids[screen.place]
+                local trunk = inv and guid and read_record(inv, guid)
+                if not trunk then
+                    return false
+                end
+                local inside = children(inv, trunk.guid)
+                if free_space(trunk, inside) then
+                    return true
+                end
+                for _, bag in ipairs((own_bags(inv))) do
+                    if into_bags(inv, inside, bag, true) then
+                        return true
+                    end
+                end
+                return false
+            end,
+            full = function() return T.trunk_full end,
+            take_room = take_room,
+            take = function(loot, from, n)
+                take(loot, from, n)
+                wait_for_it()
+            end,
+            move = function(loot, from, to, n)
+                local inv = current_inventory()
+                moving = { time = 0, inv = inv, from = from, to = to, parts = split(loot, n) }
+            end,
+        })
+    end
+    screen.place = place
+    places = {}
+    screen.seen = snapshot
+    moving = nil
+    screen:open()
+end
+
+local buttons_arrive = false -- seen to, at least once
+local function update_screen(dt)
+    update_prices()
+    if list_off or not (screen or manages()) then
+        hide_hud(false)
+        return
+    end
+    local open = screen ~= nil and screen.is_open
+    buttons_arrive = buttons_arrive or (open and screen.used == true)
+    if open and (fault or not at_trunk or not manages()) then
+        close_list()
+    elseif open and not buttons_arrive and screen.waited > 30 then
+        -- never leave the player stuck. Closed, not just the controls given back: the game would react behind the screen
+        log("no button ever arrived: the screen is closed")
+        close_list()
+    elseif open and moving and moving.wait then -- tidying, taking or storing goes on
+        moving.wait = plan ~= nil or taking ~= nil or (job ~= nil and job.mode ~= "watch")
+    elseif open and moving then
+        moving.time += dt
+        if #moving.parts > 0 then -- one at a time
+            if moving.time > 0.15 or not moving.sent or sent_done() then
+                local part = table.remove(moving.parts, 1)
+                moving.time, moving.sent = 0, true
+                if not (moving.inv and send(moving.inv, { loot = part.loot, from = moving.from, to = moving.to, n = part.n })) then
+                    moving.parts = {}
+                    say(T.stopped)
+                end
+            end
+        elseif not moving.read and (moving.time > 0.6 or (moving.time > 0.05 and sent_done())) then
+            job = nil
+            moving.read, moving.old = true, snapshot
+            start("watch")
+        elseif moving.read and (snapshot ~= moving.old or moving.time > 6) then
+            moving, screen.busy, screen.seen = nil, false, snapshot
+            screen:refresh()
+        end
+    elseif open and screen.seen ~= snapshot then
+        screen.seen = snapshot
+        screen:refresh()
+    end
+    hide_hud(screen ~= nil and screen.is_open == true)
+    kit_left = open and 2 or math.max(kit_left - dt, 0)
+    if open or kit_left > 0 or (at_trunk and manages()) then
+        local ok, why = pcall(Kit.tick, dt)
+        if not ok then
+            log("screen: " .. string.sub(tostring(why), 1, 200))
+            list_off = true
+            close_list()
+            hide_hud(false)
+            say(T.list_failed)
+        end
+    end
+end
+
+-- With the bags in our screen, X opens it in place of the game's own list. The game does not get the X then, the button
+-- itself is read from the pad. Only at a trunk whose bags can be shown: anywhere else X is the game's.
+local LIST_CONTROL = 0xE3BF959B -- INPUT_CONTEXT_X
+local x_was, x_ours = true, false
+local function update_x()
+    local ok, down = pcall(vise.input.pad_is_down, "X")
+    down = ok and down == true
+    local pressed = down and not x_was
+    x_was = down
+    if x_place and not pressed then -- the same control on the keyboard
+        local read, just = pcall(vise.native.call, "PAD::IS_CONTROL_JUST_PRESSED", "i32,u32->b", 0, LIST_CONTROL)
+        pressed = read and just == true and not down
+    end
+    local ours = not prompt_off and not fault and at_trunk
+        and not taking and not (screen and screen.is_open) and can_browse(x_place)
+    if ours ~= x_ours then
+        x_ours = ours
+        log("X at the trunk: " .. (ours and "ours" or "the game's"))
+    end
+    -- "Disabled" is not enough, the game's list reads it all the same. Exclusive to scripts it does not; asked for every tick.
+    if ours or (screen and screen.is_open) or kit_left > 0 then
+        quiet("PAD::SET_INPUT_EXCLUSIVE", "i32,u32->", 0, LIST_CONTROL)
+    end
+    if ours and pressed then
+        log("X opens the screen")
+        local place = x_place
+        hide_prompt()
+        show_screen(place)
+    end
+end
+
+-- Esc leaves the screen, so it must not open the pause menu: neither meanwhile nor with the press that closed the screen.
+local PAUSE_CONTROLS = { 0xD82E0BD2, 0x4A903C11 } -- INPUT_FRONTEND_PAUSE, INPUT_FRONTEND_PAUSE_ALTERNATE
+local pause_left = 0
+local function keep_pause(dt)
+    if screen and screen.is_open then
+        pause_left = 0.3
+    elseif pause_left > 0 then
+        local ok, down = pcall(vise.input.is_down, "ESCAPE")
+        if not (ok and down == true) then -- let go
+            pause_left -= dt
+        end
+    end
+    if pause_left > 0 then
+        for _, control in ipairs(PAUSE_CONTROLS) do
+            quiet("PAD::SET_INPUT_EXCLUSIVE", "i32,u32->", 0, control)
+            quiet("PAD::DISABLE_CONTROL_ACTION", "i32,u32,b->", 0, control, true)
+            quiet("PAD::DISABLE_CONTROL_ACTION", "i32,u32,b->", 2, control, true)
+        end
+    end
+end
+
+-- The camera stands still behind the screen. The stick is kept from the game as a control; the mouse is not one, it turns
+-- the camera itself. So the camera is put back every tick, and what it had turned moves the pointer of the screen.
+local LOOK_CONTROLS = { 0xA987235F, 0xD2047988 } -- INPUT_LOOK_LR, INPUT_LOOK_UD
+local POINTER_SPEED = 700 -- pixels of 1920 for one radian
+local TURN = 2 * math.pi
+local camera, camera_off = nil, false
+
+-- What is seen meanwhile is a camera of our own that does not move: the game's would show the turn for a frame before it
+-- is put back, and tremble.
+local STILL_CAMERA, ORDER = vise.joaat("DEFAULT_SCRIPTED_CAMERA"), 2
+local RENDER = "CAMERA::RENDER_SCRIPT_CAMS"
+local still = nil
+local function still_camera(on)
+    if on and not still then
+        still = false -- one try each time the screen is opened
+        local ok, x, y, z = pcall(vise.native.call, "CAMERA::GET_GAMEPLAY_CAM_COORD", "->v3")
+        local fine, rx, ry, rz = pcall(vise.native.call, "CAMERA::GET_GAMEPLAY_CAM_ROT", "i32->v3", ORDER) -- radians
+        local read, fov = pcall(vise.native.call, "CAMERA::GET_GAMEPLAY_CAM_FOV", "->f32")
+        if not (ok and fine and read and type(fov) == "number" and fov >= 10 and fov <= 130) then
+            log("camera: no still one, the game's cannot be read")
+            return
+        end
+        local made, cam = pcall(vise.native.call, "CAMERA::CREATE_CAMERA_WITH_PARAMS", "u32,v3,v3,f32,b,i32->i32", STILL_CAMERA,
+            x, y, z, rx, ry, rz, fov, true, ORDER)
+        if not made or type(cam) ~= "number" or cam == 0 then
+            log("camera: no still one: " .. string.sub(tostring(cam), 1, 120))
+            return
+        end
+        still = cam
+        quiet("CAMERA::SET_CAM_ACTIVE", "i32,b->", cam, true)
+        quiet(RENDER, "b,b,i32,b,b,i32->", true, false, 0, true, false, 0)
+        log("camera: still")
+    elseif not on then
+        if still then
+            quiet(RENDER, "b,b,i32,b,b,i32->", false, false, 0, true, false, 0)
+            quiet("CAMERA::SET_CAM_ACTIVE", "i32,b->", still, false)
+            quiet("CAMERA::DESTROY_CAM", "i32,b->", still, false)
+            log("camera: the game's again")
+        end
+        still = nil
+    end
+end
+
+local function keep_camera()
+    if not (screen and screen.is_open) then
+        camera = nil
+        still_camera(false)
+        return
+    end
+    if still == nil then
+        still_camera(true)
+    end
+    for _, control in ipairs(LOOK_CONTROLS) do
+        quiet("PAD::SET_INPUT_EXCLUSIVE", "i32,u32->", 0, control)
+        quiet("PAD::DISABLE_CONTROL_ACTION", "i32,u32,b->", 0, control, false)
+    end
+    if camera_off then
+        return
+    end
+    local ok, heading = pcall(vise.native.call, "CAMERA::GET_GAMEPLAY_CAM_RELATIVE_HEADING", "->f32")
+    local fine, pitch = pcall(vise.native.call, "CAMERA::GET_GAMEPLAY_CAM_RELATIVE_PITCH", "->f32")
+    if not (ok and fine) or type(heading) ~= "number" or type(pitch) ~= "number" or heading ~= heading or pitch ~= pitch then
+        camera_off = true
+        log("camera: cannot be read, no pointer: " .. string.sub(tostring(heading) .. " " .. tostring(pitch), 1, 150))
+        return
+    end
+    if not camera then
+        camera = { heading = heading, pitch = pitch }
+        return
+    end
+    local turned, raised = (heading - camera.heading + math.pi) % TURN - math.pi, pitch - camera.pitch
+    if math.abs(turned) < 0.0002 and math.abs(raised) < 0.0002 then
+        return
+    end
+    if not quiet("CAMERA::_CAM_SET_GAMEPLAY_RELATIVE_HEADING_AND_PITCH", "f32,f32,f32->", camera.heading, camera.pitch, 1) then
+        camera_off = true
+        return
+    end
+    screen:mouse(-turned * POINTER_SPEED, -raised * POINTER_SPEED)
 end
 
 local function update_prompt(dt)
@@ -1059,12 +2401,12 @@ local function update_prompt(dt)
             hide_prompt()
         elseif pressed == true and prompt_bright then
             local place = prompt_place
-            darken()
-            if not plan and (not job or job.mode == "watch") then
-                job = nil
-                if start("auto", { [place] = true }) then
-                    gesture_start()
-                end
+            if can_browse(place) then
+                hide_prompt()
+                show_screen(place)
+            else
+                darken()
+                tidy(place)
             end
             return
         end
@@ -1104,7 +2446,19 @@ local function update_prompt(dt)
         hide_prompt()
         return
     end
+    if (screen and screen.is_open) or taking then
+        reason(taking and "loot is being taken" or "the screen is open")
+        hide_prompt()
+        return
+    end
+    if auto then
+        reason("the automatic is on")
+        hide_prompt()
+        x_place = nil
+        return
+    end
     if plan or (job and job.mode ~= "watch") then -- at work
+        x_place = nil
         darken()
         return
     end
@@ -1123,15 +2477,34 @@ local function update_prompt(dt)
         hide_prompt()
         return
     end
-    local bright = place ~= nil and untidy(place)
-    if bright then
+    local browse = can_browse(place)
+    if browse then
+        local open = (P("VEHICLE::GET_VEHICLE_DOOR_ANGLE_RATIO", "h,i32->f32", car, 5) or 0) >= LID_OPEN
+        if open or not options.closed then
+            reason(open and "trunk open, X shows the bags" or "trunk closed")
+            hide_prompt()
+            x_place = open and place or nil
+            return
+        end
+    elseif manages() then
+        reason("trunk of this car not known, no screen")
+        hide_prompt()
+        x_place = nil
+        return
+    end
+    local can_tidy = place ~= nil and untidy(place)
+    local bright = browse or can_tidy
+    if can_tidy then
         gesture_load()
+    end
+    if bright then
+        -- always shown
     elseif not options.nothing then
         reason("nothing to tidy, not shown")
         hide_prompt()
         return
     end
-    local text = bright and T.prompt or T.prompt_nothing
+    local text = browse and T.browse_prompt or bright and T.prompt or T.prompt_nothing
     if prompt_id and prompt_place == place and prompt_text == text then
         set_bright(bright)
         return
@@ -1162,12 +2535,33 @@ end
 -- Menu and main loop
 -- ---------------------------------------------------------------------------------------------------------------------
 
+-- The menu only shows what matters now
+local rows = nil
+local function show_rows()
+    if not page then
+        return
+    end
+    rows = rows or page._items
+    local hidden = { browse = auto, closed = not manages(), nothing = auto or manages(), movement = auto or manages() }
+    local shown = {}
+    for _, row in ipairs(rows) do
+        if not hidden[row.id] then
+            table.insert(shown, row)
+        end
+    end
+    if #shown ~= #page._items or page._items == rows then
+        page._items = shown
+        bridge._dirty = true
+    end
+end
+
 local function set_auto(on)
     auto = on
     watcher:reset()
     tidy_trunks = on -- also what was put in while it was off
     pcall(vise.storage.set, "auto", on)
     log("automatic " .. (on and "on" or "off"))
+    show_rows()
 end
 
 -- True once on the second tap
@@ -1214,7 +2608,8 @@ local function build_menu()
     end
     page = bridge:add_menu("smart_trunk", "Smart Trunk", T.desc)
     page:add_toggle("auto", T.auto, T.auto_desc, auto, set_auto)
-    for _, name in ipairs({ "nothing", "mix", "movement", "shortcut" }) do
+    page._items_by_id.auto_2 = page._items_by_id.auto -- see show_auto
+    for _, name in ipairs({ "browse", "closed", "nothing", "movement", "mix", "shortcut" }) do
         local found, value = pcall(vise.storage.get, name)
         if found and type(value) == "boolean" then
             options[name] = value
@@ -1223,8 +2618,13 @@ local function build_menu()
             options[name] = on
             pcall(vise.storage.set, name, on)
             log("option " .. name .. " " .. (on and "on" or "off"))
+            if name == "mix" then
+                tidy_trunks = auto -- what is in one bag now may not be any more, or the other way round
+            end
+            show_rows()
         end)
     end
+    show_rows()
     bridge:sync(true)
 end
 
@@ -1248,7 +2648,7 @@ vise.on_tick(function(dt)
             say(T.fault)
         else
             set_auto(not auto)
-            page:set_toggle("auto", auto) -- the menu shows the same
+            show_auto()
             say(auto and T.auto_on or T.auto_off)
         end
     end
@@ -1259,13 +2659,22 @@ vise.on_tick(function(dt)
         log(table.remove(listing, 1))
     end
     read_cards(dt)
+    local could = list_off
+    update_screen(dt)
+    if list_off ~= could then
+        show_rows()
+    end
+    update_take(dt)
+    update_x()
+    keep_pause(dt)
+    keep_camera()
     update_prompt(dt)
     gesture_update(dt)
     if job then
         step()
     elseif plan then
         work_off(dt)
-    elseif tidy_trunks and not fault then
+    elseif tidy_trunks and not fault and not taking and not (screen and screen.is_open) then
         tidy_trunks = false
         start("auto", "trunks")
     elseif (auto or at_trunk) and not fault then
@@ -1288,6 +2697,9 @@ if vise.on_unload then
     vise.on_unload(function(why)
         hide_prompt()
         if why ~= "shutdown" then
+            close_list()
+            hide_hud(false)
+            still_camera(false)
             gesture_stop()
             if vise.anim then
                 pcall(vise.anim.release_dict, GESTURE_DICT)
@@ -1295,4 +2707,4 @@ if vise.on_unload then
         end
     end)
 end
-log("1.1.2 loaded")
+log("1.2.0 loaded")

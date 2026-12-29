@@ -35,6 +35,23 @@ struct Game {
     std::set<uint64_t> missing;
     bool no_prompts = false;  // as ViceHook under larp-more-better
     int locked = 0;
+    std::map<uint32_t, uint32_t> sizes;  // item -> units of 100000, none: the item has no tag
+    int most = 99;
+    // The screen of the bags
+    KeroHudDescV1 hud = {};
+    std::set<int> hidden;  // items of the menu
+    bool visible = false, hud_off = false, hud_on = true, controls = true, still = false, list_ours = false, pause_ours = false;
+    int cams = 0, spawns = 0, x_held = 0;
+    uint32_t captured = 0;
+    float heading = 0.4f, pitch = -0.3f;
+    VhMouse mouse = {sizeof(VhMouse), 0.5f, 0.5f, TRUE, 0, 0};
+    std::set<uint32_t> keys;
+    std::vector<std::string> texts;  // drawn in the last frame, with where: "x y TEXT"
+    std::vector<std::pair<KeroJobFn, void*>> jobs;
+    std::vector<uint64_t> on_body;                 // objects
+    std::map<uint64_t, Guid> linked;               // object -> item
+    std::set<uint64_t> objects;
+    bool no_object = false, no_bag = false, list_opened = false;
 
     int add(int parent, uint32_t item, uint32_t slot = 0, int64_t quantity = 1) {
         nodes.push_back({item, slot, quantity, parent, {}});
@@ -101,7 +118,7 @@ uint64_t* nativeCall() {
     switch (called) {
     case PLAYER_PED_ID: arguments(0), answer(game.inv ? PED : Entity{}); break;
     case IS_PED_ON_FOOT: arguments(2), answer(1); break;
-    case DOES_ENTITY_EXIST: arguments(2), answer(1); break;
+    case DOES_ENTITY_EXIST: arguments(2), answer(int(a[1] != 9 || game.objects.count(a[0]))); break;
     case GET_ENTITY_COORDS: arguments(3), answer(game.ped); break;
     case GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS: {
         arguments(4);
@@ -125,6 +142,14 @@ uint64_t* nativeCall() {
         break;
     }
     case INVENTORY_TRANSFER_ITEM: arguments(7), answer(int(uint32_t(a[5]) == SLOT_LOOT && transfer(node_of(a[2]), int64_t(a[3]), node_of(a[4])))); break;
+    case ITEM_HAS_ANY_TAG:
+        arguments(5);
+        for (uint32_t i = 0; i < uint32_t(a[2]); ++i)
+            for (const auto& tag : core::SIZE_TAGS)
+                if (tag[0] == reinterpret_cast<uint32_t*>(a[1])[i] && game.sizes.count(uint32_t(a[0])) && game.sizes[uint32_t(a[0])] == tag[1])
+                    *reinterpret_cast<uint32_t*>(a[3]) = i, answer(1);
+        break;
+    case ITEM_MAX_COUNT_IN_SLOT: arguments(3), assert(uint32_t(a[1]) == SLOT_LOOT), answer(game.most); break;
     case PROMPT_SET_ENABLED: arguments(2), game.shown.at(int(a[0])).second = a[1] != 0; break;
     case GET_CURRENT_LANGUAGE: arguments(0), answer(game.language); break;
     case GET_NUMBER_OF_VEHICLE_DOORS: arguments(2), answer(6); break;
@@ -143,6 +168,52 @@ uint64_t* nativeCall() {
     case PROMPT_SET_TYPE: case PROMPT_SET_STANDARD_MODE: arguments(2); break;
     case PROMPT_END: arguments(1); break;
     case PROMPT_DELETE: arguments(1), game.shown.erase(int(a[0])); break;
+    case INVENTORY_ADD_ITEM_BY_GUID: {
+        arguments(2);
+        const uint8_t* r = reinterpret_cast<uint8_t*>(a[1]);
+        uint64_t kind;
+        uint32_t item, n, slot;
+        memcpy(&kind, r, 8), memcpy(&item, r + 0x24, 4), memcpy(&n, r + 0x28, 4), memcpy(&slot, r + 0x3C, 4);
+        assert(kind == BASE + ADD_NUMBER_AT - 0x10 && n == 1);
+        const int where = node_of(reinterpret_cast<uint64_t>(r + 0x2C));
+        for (int kid : game.nodes[where].kids) assert(game.nodes[kid].slot != slot);
+        if (!game.no_bag) game.add(where, item, slot);
+        answer(0);
+        break;
+    }
+    case SET_ITEM_FOR_ENTITY: arguments(4), game.linked[a[1]] = *reinterpret_cast<Guid*>(a[3]); break;
+    case GET_ITEM_OF_ENTITY: arguments(4), *reinterpret_cast<Guid*>(a[3]) = game.linked[a[0]]; break;
+    case FIRST_ENTITY_PED_IS_CARRYING: arguments(2), answer(game.on_body.empty() ? Entity{} : Entity{game.on_body[0], 9}); break;
+    case BAGS_CARRIED: arguments(2), answer(int(game.on_body.size())); break;
+    case DELETE_ENTITY: {
+        arguments(1);
+        Entity* e = reinterpret_cast<Entity*>(a[0]);
+        game.objects.erase(e->a);
+        game.on_body.erase(std::remove(game.on_body.begin(), game.on_body.end(), e->a), game.on_body.end());
+        *e = {};
+        break;
+    }
+    case SET_ENTITY_AS_MISSION_ENTITY: arguments(4); break;
+    case REQUEST_CARRIABLE_CONFIG: arguments(3); break;
+    case HAS_CARRIABLE_CONFIG_LOADED: arguments(3), answer(1); break;
+    case TASK_CARRIABLE: arguments(7), assert(uint32_t(a[5]) == (game.on_body.empty() ? 0x831E3BE5 : 0xC9843C43)), game.on_body.push_back(a[0]); break;
+    case DISABLE_CONTROL_ACTION: arguments(3); break;
+    case SET_INPUT_EXCLUSIVE: arguments(2), game.list_ours |= uint32_t(a[1]) == LIST_CONTROL, game.pause_ours |= uint32_t(a[1]) == PAUSE_CONTROLS[0]; break;
+    case IS_CONTROL_JUST_PRESSED: arguments(2), answer(int(game.keys.count(VK_SPACE))); break;
+    case SET_HUD_ENABLED: arguments(1), game.hud_on = a[0] != 0; break;
+    case SET_SHOW_MINIMAP_OVERRIDE: arguments(1); break;
+    case CONTROLS_OFF: arguments(1), assert(game.controls), game.controls = false; break;
+    case CONTROLS_ON: arguments(1), assert(!game.controls), game.controls = true; break;
+    case GET_GAMEPLAY_CAM_COORD: arguments(0), answer(Vector3{1, 2, 3, 0}); break;
+    case GET_GAMEPLAY_CAM_ROT: arguments(1), answer(Vector3{-0.3f, 0, 1.5f, 0}); break;
+    case GET_GAMEPLAY_CAM_FOV: arguments(0), answer(50.f); break;
+    case CREATE_CAMERA_WITH_PARAMS: arguments(8), ++game.cams, answer(7); break;
+    case SET_CAM_ACTIVE: arguments(2); break;
+    case RENDER_SCRIPT_CAMS: arguments(6), game.still = a[0] != 0; break;
+    case DESTROY_CAM: arguments(2), --game.cams; break;
+    case GET_CAM_RELATIVE_HEADING: arguments(0), answer(game.heading); break;
+    case GET_CAM_RELATIVE_PITCH: arguments(0), answer(game.pitch); break;
+    case SET_CAM_RELATIVE_HEADING_AND_PITCH: arguments(3), memcpy(&game.heading, &a[0], 4), memcpy(&game.pitch, &a[1], 4); break;
     default: printf("unknown native %llx\n", (unsigned long long)called), exit(1);
     }
     return results;
@@ -162,6 +233,9 @@ BOOL memRead(const void* address, void* out, size_t size) {
     return TRUE;
 }
 void unloadHandlerRegister(HMODULE, void (*)()) {}
+void blockGameInput(uint32_t) {}
+BOOL holdGamePad(HMODULE, const char*, uint32_t mask) { return assert(mask == BUTTON_X), ++game.x_held, TRUE; }
+BOOL getMouseState(VhMouse* out) { return *out = game.mouse, TRUE; }
 }
 
 // ---- Kerosene -------------------------------------------------------------------------------------------------------
@@ -175,6 +249,7 @@ KeroseneApiV1 table() {
     api.add_toggle = [](void*, KeroMenu, const char* label, const char*, int32_t initial, KeroToggleFn fn, void* user) -> KeroItem {
         return game.rows.push_back({label, initial, fn, user}), KeroItem(game.rows.size());
     };
+    api.item_set_visible = [](void*, KeroItem item, int32_t on) -> int32_t { return on ? game.hidden.erase(int(item)) : game.hidden.insert(int(item)).second, KEROSENE_OK; };
     api.item_set_toggle = [](void*, KeroItem item, int32_t value) -> int32_t {
         Game::Row& row = game.rows.at(item - 1);
         row.value = value;
@@ -187,6 +262,28 @@ KeroseneApiV1 table() {
     api.get_state = [](void*) -> uint32_t { return game.state; };
     api.pad_state = [](void*, KeroPadStateV1* out) -> int32_t { return *out = game.pad, KEROSENE_OK; };
     api.game_show = [](void*, int32_t, const char* text, const KeroGameOptionsV1*) -> int32_t { return game.notices.push_back(text), KEROSENE_OK; };
+    api.hud_create = [](void*, const KeroHudDescV1* desc) -> KeroHud { return game.hud = *desc, 1; };
+    api.hud_set_visible = [](void*, KeroHud, int32_t on) -> int32_t { return game.visible = on != 0, KEROSENE_OK; };
+    api.hud_redraw = [](void*, KeroHud) -> int32_t { return KEROSENE_OK; };
+    api.key_state = [](void*, uint32_t vk) -> uint32_t { return game.keys.count(vk) ? KEROSENE_INPUT_DOWN : 0u; };
+    api.input_capture = [](void*, uint32_t what) -> uint32_t { return game.captured = what; };
+    api.post_job = [](void*, const char*, KeroJobFn fn, void* user) -> int32_t { return game.jobs.push_back({fn, user}), KEROSENE_OK; };
+    api.spawn_object = [](void*, uint64_t model, float, float, float, float, uint64_t out[2]) -> int32_t {
+        assert(model == BAG_MODEL);
+        if (game.no_object) return KEROSENE_ERROR;
+        out[0] = 100 + ++game.spawns, out[1] = 9;
+        return game.objects.insert(out[0]), KEROSENE_OK;
+    };
+    api.delete_spawned = [](void*, const uint64_t e[2]) -> int32_t { return game.objects.erase(e[0]), KEROSENE_OK; };
+    api.draw_rect = [](void*, float, float, float, float, uint32_t) {};
+    api.draw_box = [](void*, float, float, float, float, const KeroBoxStyleV1*) {};
+    api.draw_line = [](void*, float, float, float, float, float, uint32_t) {};
+    api.draw_lines = [](void*, const float*, uint32_t, float, uint32_t, int32_t) {};
+    api.draw_circle = [](void*, float, float, float, float, uint32_t) {};
+    api.draw_text_ex = [](void*, float x, float y, const char* text, const KeroTextStyleV1*) {
+        game.texts.push_back(std::to_string(int(x)) + " " + std::to_string(int(y)) + " " + text);
+    };
+    api.measure_text = [](void*, const char* text, const KeroTextStyleV1* s, float*) -> float { return float(strlen(text)) * s->font_size * 0.45f; };
     return api;
 }
 
@@ -213,7 +310,7 @@ int failures = 0, count = 0;
 #define CHECK(what) do { if (!(what)) printf("   line %d: %s\n", __LINE__, #what), ++failures; } while (0)
 std::string folder;
 KeroseneApiV1 api;
-int cars, car, trunk;
+int cars, car, trunk, carried;
 constexpr uint32_t COKE = 0xE60D02F5, NOTES = 0x0E75D177, GOLD = 0xB6FB86ED, BAG = 0x1234;
 
 void poke(uint64_t at, const void* data, size_t size) {
@@ -232,7 +329,12 @@ void card_table(uint64_t at, std::vector<uint64_t> list) {
 }
 
 int bag(int where, std::vector<std::pair<uint32_t, int64_t>> loot) {
-    const int b = game.add(where, BAG);
+    uint32_t slot = 0;
+    for (uint32_t space : SPACES) {  // the first that is free
+        const std::vector<int>& kids = game.nodes[where].kids;
+        if (where == trunk && !slot && std::none_of(kids.begin(), kids.end(), [&](int k) { return game.nodes[k].slot == space; })) slot = space;
+    }
+    const int b = game.add(where, BAG, slot);
     for (const auto& [item, n] : loot) game.add(b, item, SLOT_LOOT, n);
     return b;
 }
@@ -244,8 +346,8 @@ void world() {
     game.add(wardrobe, 1);
     cars = game.add(root, ITEM_CARS);
     car = game.add(cars, 0x77);
-    trunk = game.add(car, 0x88, SLOT_TRUNK);
-    const int carried = game.add(jason, ITEM_CARRIED);
+    trunk = game.add(car, ITEM_SIX_SPACES, SLOT_TRUNK);
+    carried = game.add(jason, ITEM_CARRIED, SLOT_CARRIED);
     bag(carried, {{COKE, 1}});
     bag(carried, {{COKE, 1}});
     // the image and the cards
@@ -256,17 +358,56 @@ void world() {
     poke(BASE, "MZ", 2), poke(BASE + 0x3C, &at, 4), poke(BASE + at, &magic, 4), poke(BASE + at + 8, &IMAGE_TIME, 4), poke(BASE + at + 0x50, &IMAGE_SIZE, 4);
     poke64(BASE + CARDS_AT, 0x20000), poke64(0x20000 + 0x28, 0x20100), poke64(0x20100 + 0x58, 0x20200), poke64(0x20200 + 0x18, 0x20280), poke64(0x20280 + 0x10, 0x20300);
     card_table(0x20300, {0x99999998, 0x20C00, 0});
+    const uint32_t code[] = {0xDF027728, 0xD21B3990};
+    game.memory[BASE + ADD_NUMBER_AT] = std::vector<uint8_t>(8), poke(BASE + ADD_NUMBER_AT, code, 8);
+    // the prices: cocaine 1000, or 900 at another buyer; two other entries around it
+    game.memory[BASE + PRICES_AT] = std::vector<uint8_t>(8), poke64(BASE + PRICES_AT, 0x30000);
+    game.memory[0x30000] = std::vector<uint8_t>(0x1000);
+    poke64(0x30060, 0x30100), poke64(0x30068, 3);
+    const uint32_t keys[] = {5, COKE, 0xFFFFFFFF}, thousand[] = {CASH, 1000}, less[] = {CASH, 900};
+    for (int i = 0; i < 3; ++i) poke(0x30100 + i * 0x28, &keys[i], 4);
+    poke64(0x30128 + 0x18, 0x30200), poke64(0x30128 + 0x20, 2);
+    poke64(0x30210, 0x30300), poke64(0x30218, 1), poke64(0x30240, 0x30310), poke64(0x30248, 1), poke(0x30300, less, 8), poke(0x30310, thousand, 8);
     const Guid id = guid_of(car);
     poke(0x20C00 + CARD_CAR, &id, 16), poke(0x20C00 + CARD_HANDLE, &CAR, 16);
 }
 int32_t load() { return api = table(), kerosene_addon_init(&api); }
-void run_for(double seconds) { for (double t = 0; t < seconds; t += 1 / 60.0) game.tick(nullptr, 1 / 60.0); }
+void frame() {
+    game.captured = 0, game.list_ours = game.pause_ours = false, game.x_held = 0;
+    game.tick(nullptr, 1 / 60.0);
+    const auto jobs = std::move(game.jobs);
+    game.jobs.clear();
+    for (const auto& [fn, user] : jobs) fn(user);
+    game.texts.clear();
+    KeroHudFrameV1 f = {};
+    f.width = 1920, f.height = 1080;
+    if (game.visible && !game.hud_off) game.hud.draw(nullptr, &f);
+}
+void run_for(double seconds) { for (double t = 0; t < seconds; t += 1 / 60.0) frame(); }
 void press() { game.pressed = true, game.tick(nullptr, 1 / 60.0), game.pressed = false; }
 int bags_in(int where) { int n = 0; for (int kid : game.nodes[where].kids) n += game.nodes[kid].item == BAG; return n; }
 int64_t units(uint32_t item) { int64_t n = 0; for (const Node& node : game.nodes) if (!node.gone && node.item == item) n += node.quantity; return n; }
 std::string prompt() { return game.shown.empty() ? "" : game.shown.begin()->second.first + (game.shown.begin()->second.second ? "" : " (dark)"); }
 bool said(const std::string& text) { for (const std::string& n : game.notices) if (n.find(text) != std::string::npos) return true; return false; }
 void option(int row, int value) { game.rows[row].value = value, game.rows[row].fn(game.rows[row].user, value); }
+
+// For the screen
+bool sees(const std::string& text) { for (const std::string& t : game.texts) if (t.find(text) != std::string::npos) return true; return false; }
+void tap(uint32_t button) { game.pad.buttons = button, run_for(0.05), game.pad.buttons = 0, run_for(0.05); }
+void type(uint32_t vk) { game.keys = {vk}, run_for(0.05), game.keys.clear(), run_for(0.05); }
+void point(float x, float y) { game.mouse.x = x / 1920, game.mouse.y = y / 1080, run_for(0.05); }
+void click(uint32_t button = 1) { game.mouse.buttons = button, run_for(0.05), game.mouse.buttons = 0, run_for(0.05); }
+void empty_hands() { for (int kid : std::vector<int>(game.nodes[carried].kids)) { for (int loot : game.nodes[kid].kids) game.nodes[loot].gone = true; remove_empty(kid); } }
+void open_screen() {
+    std::ofstream(folder + "options.txt") << "browse=1\n";
+    game.pad.connected = game.pad.in_use = 1;
+    CHECK(load() == KEROSENE_OK);
+    run_for(3);
+    CHECK(prompt() == "" && g->x_ours && game.x_held && game.list_ours);
+    tap(KEROSENE_PAD_X);
+    CHECK(g->screen.is_open);
+}
+bool all_back() { return !game.visible && game.hud_on && game.controls && !game.still && game.cams == 0; }
 
 void test(const char* name, const std::function<void()>& f) {
     const int before = failures;
@@ -275,7 +416,7 @@ void test(const char* name, const std::function<void()>& f) {
     f();
     CHECK(game.shown.size() <= 1);
     if (g) kerosene_addon_shutdown();
-    CHECK(game.shown.empty());
+    CHECK(game.shown.empty() && all_back());
     printf("%s  %s\n", failures == before ? "ok" : "FAILED", name);
     ++count;
 }
@@ -285,7 +426,7 @@ int main(int, char** args) {
     printf("-- the same moves as the VISE version\n");
     std::ifstream file(args[1]);
     std::string line;
-    int cases = 0, with_moves = 0, different = 0;
+    int cases = 0, with_moves = 0, regrouped = 0, different = 0;
     while (std::getline(file, line)) {
         std::istringstream in(line);
         int apart, n, freed, moves, unknown;
@@ -309,12 +450,45 @@ int main(int, char** args) {
             in >> from >> stack >> to >> units;
             same = same && in && from == m.from && stack == m.stack && to == m.to && units == m.n;
         }
-        ++cases, with_moves += moves > 0, different += !same;
+        Guid first;
+        first.v[0] = 1;
+        const std::vector<core::Move> together = core::regroup(bags, first, apart);
+        in >> moves;
+        same = same && in && int(together.size()) == moves;
+        for (const core::Move& m : together) {
+            long long from, stack, to, units;
+            in >> from >> stack >> to >> units;
+            same = same && in && from == m.from && stack == m.stack && to == m.to && units == m.n;
+        }
+        regrouped += moves > 0;
+        ++cases, with_moves += p.moves.size() > 0, different += !same;
     }
-    printf("%d trunks, %d with something to move, %d different\n", cases, with_moves, different);
-    CHECK(cases == 6000 && with_moves > 1000 && different == 0);
+    printf("%d trunks, %d with something to move, %d with loot to put together, %d different\n", cases, with_moves, regrouped, different);
+    CHECK(cases == 6000 && with_moves > 1000 && regrouped > 500 && different == 0);
 
     printf("-- in the game\n");
+    test("sizes: the game's own count, ours only if it does not answer", [] {
+        static constexpr uint32_t ACID = 0x1447376B, CASH = 0x661B9048;
+        const auto tidy = [](std::map<uint32_t, uint32_t> sizes, int most, bool cash, bool missing) {
+            if (g) kerosene_addon_shutdown();
+            world();
+            game.sizes = sizes, game.most = most;
+            if (missing) game.missing.insert(ITEM_HAS_ANY_TAG);
+            if (cash) bag(trunk, {{CASH, 60}}), bag(trunk, {{CASH, 60}});
+            else bag(trunk, {{ACID, 4}, {COKE, 5}}), bag(trunk, {{ACID, 3}});
+            CHECK(load() == KEROSENE_OK);
+            run_for(3);
+            press(), run_for(6);
+            CHECK(units(ACID) == (cash ? 0 : 7) && units(CASH) == (cash ? 120 : 0));
+            return bags_in(trunk) == 1;  // else the same loot was only put together
+        };
+        CHECK(!tidy({}, 99, false, false));
+        CHECK(!tidy({}, 99, false, true));
+        CHECK(tidy({{ACID, 5000}, {COKE, 12500}}, 99, false, false));
+        CHECK(!tidy({{ACID, 5000}, {COKE, 12500}}, 99, false, true));  // nothing is left over from the last save
+        CHECK(!tidy({{CASH, 100}}, 99, true, false));  // 99 at most: left alone
+        CHECK(tidy({{CASH, 100}}, 2500, true, false));
+    });
     test("a press packs the trunk, the bags carried stay", [] {
         bag(trunk, {{COKE, 3}}), bag(trunk, {{COKE, 2}}), bag(trunk, {{COKE, 8}});
         CHECK(load() == KEROSENE_OK);
@@ -380,14 +554,14 @@ int main(int, char** args) {
         CHECK(bags_in(trunk) == 1);
     });
     test("options are kept, also in another language", [] {
-        load(), option(1, 0), option(2, 0), kerosene_addon_shutdown();
+        load(), option(3, 0), option(5, 0), kerosene_addon_shutdown();
         game.rows.clear(), game.language = int(joaat("pt-br"));
         bag(trunk, {{COKE, 1}}), bag(trunk, {{NOTES, 1}});
         load();
-        CHECK(game.rows[1].label == "Mostrar \"Nada a organizar\"" && game.rows[1].value == 0 && game.rows[2].value == 0 && game.rows[3].value == 1);
+        CHECK(game.rows[3].label == "Mostrar \"Nada a organizar\"" && game.rows[3].value == 0 && game.rows[5].value == 0 && game.rows[4].value == 1 && game.rows[1].value == 0);
         run_for(3);
         CHECK(prompt() == "");  // two kinds, kept apart
-        option(2, 1), run_for(1);
+        option(5, 1), run_for(1);
         CHECK(prompt() == "Organizar bolsas");
     });
     test("a refused transfer stops the rest", [] {
@@ -509,6 +683,180 @@ int main(int, char** args) {
         bag(trunk, {{COKE, 3}}), bag(trunk, {{COKE, 2}}), bag(trunk, {{GOLD, 2}});
         load(), run_for(3), press(), run_for(5);
         CHECK(bags_in(trunk) == 2 && said("Gold"));
+    });
+    printf("-- the screen of the bags\n");
+    test("X at the open trunk opens it, the game is kept away, B gives everything back", [] {
+        bag(trunk, {{COKE, 3}}), bag(trunk, {{COKE, 6}, {NOTES, 2}});
+        open_screen();
+        CHECK(sees("BAG 1") && sees("BAGS: 2") && sees("6X COCAINE") && sees("85%") && sees("$6,000") && sees("$3,000"));
+        CHECK(game.still && game.cams == 1 && !game.hud_on && !game.controls && game.captured == 11 && game.pause_ours && game.list_ours);
+        tap(KEROSENE_PAD_B);
+        CHECK(!g->screen.is_open && all_back());
+        run_for(1);
+        CHECK(!game.captured && !game.pause_ours && g->x_ours);
+    });
+    test("off by default, and only at the open trunk", [] {
+        bag(trunk, {{COKE, 3}});
+        load(), run_for(3), tap(KEROSENE_PAD_X);
+        CHECK(!g->screen.is_open && !game.x_held);
+        option(1, 1), game.lid = 0, run_for(1), tap(KEROSENE_PAD_X);
+        CHECK(!g->screen.is_open && !game.x_held && prompt() == "");
+        option(2, 1), run_for(1);
+        CHECK(prompt() == "Trunk bags");
+        press(), run_for(0.2);
+        CHECK(g->screen.is_open);
+    });
+    test("moving some of the loot into another bag", [] {
+        const int a = bag(trunk, {{COKE, 6}}), b = bag(trunk, {{COKE, 1}});
+        open_screen();
+        tap(KEROSENE_PAD_A), tap(KEROSENE_PAD_A), tap(KEROSENE_PAD_DOWN), tap(KEROSENE_PAD_RIGHT), tap(KEROSENE_PAD_A);
+        run_for(2);
+        CHECK(game.nodes[game.nodes[a].kids[0]].quantity == 4 && game.nodes[game.nodes[b].kids[0]].quantity == 3 && !g->screen.busy && sees("4X COCAINE"));
+        tap(KEROSENE_PAD_RB); CHECK(sees("4 / 4"));
+        tap(KEROSENE_PAD_LB); CHECK(sees("1 / 4"));
+        tap(KEROSENE_PAD_B), tap(KEROSENE_PAD_B); CHECK(g->screen.is_open);
+        tap(KEROSENE_PAD_B); CHECK(!g->screen.is_open);
+    });
+    test("taking bags along, two at most, and storing them again", [] {
+        bag(trunk, {{COKE, 3}}), bag(trunk, {{COKE, 5}}), bag(trunk, {{COKE, 8}});
+        empty_hands();
+        open_screen();
+        tap(KEROSENE_PAD_X), run_for(4);
+        CHECK(bags_in(trunk) == 2 && bags_in(carried) == 1 && game.on_body.size() == 1 && units(COKE) == 16 && !g->screen.busy);
+        CHECK(game.linked[game.on_body[0]] == guid_of(game.nodes[carried].kids[0]));
+        tap(KEROSENE_PAD_X), run_for(4);
+        CHECK(bags_in(trunk) == 1 && bags_in(carried) == 2 && game.on_body.size() == 2 && !sees("TAKE BAG"));
+        tap(KEROSENE_PAD_X), run_for(2);
+        CHECK(bags_in(trunk) == 1);
+        tap(KEROSENE_PAD_RB), run_for(5);
+        CHECK(bags_in(carried) == 0 && game.on_body.empty() && game.objects.empty() && units(COKE) == 16 && said("in the trunk") && !g->screen.busy);
+    });
+    test("taking some of the loot: into the carried bag, the rest into a new one", [] {
+        bag(trunk, {{COKE, 8}});
+        empty_hands();
+        bag(carried, {{COKE, 6}});
+        open_screen();
+        tap(KEROSENE_PAD_A), tap(KEROSENE_PAD_A);
+        for (int i = 0; i < 3; ++i) tap(KEROSENE_PAD_RIGHT);
+        CHECK(sees("4 / 8") && sees("CARRIED BAG + NEW"));
+        tap(KEROSENE_PAD_A), run_for(5);
+        CHECK(bags_in(carried) == 2 && units(COKE) == 14 && game.nodes[game.nodes[game.nodes[trunk].kids[0]].kids[0]].quantity == 4);
+    });
+    test("no object: the loot goes back", [] {
+        bag(trunk, {{COKE, 3}});
+        empty_hands();
+        game.no_object = true;
+        open_screen();
+        tap(KEROSENE_PAD_X), run_for(8);
+        CHECK(bags_in(trunk) == 1 && bags_in(carried) == 0 && units(COKE) == 3 && said("could not be made") && !g->screen.busy);
+    });
+    test("no bag from the game: nothing is moved", [] {
+        bag(trunk, {{COKE, 3}});
+        empty_hands();
+        game.no_bag = true;
+        open_screen();
+        tap(KEROSENE_PAD_X), run_for(9);
+        CHECK(bags_in(trunk) == 1 && game.transfers == 0 && said("could not be taken") && !g->screen.busy);
+    });
+    test("an empty trunk: the carried bags can be stored", [] {
+        open_screen();
+        CHECK(sees("THE TRUNK IS EMPTY"));
+        tap(KEROSENE_PAD_RB), run_for(5);
+        CHECK(bags_in(trunk) == 1 && units(COKE) == 2 && sees("BAGS: 1"));
+    });
+    test("the automatic puts the same loot together too, in one go, and leaves nothing to do at the trunk", [] {
+        bag(trunk, {{COKE, 4}, {NOTES, 8}}), bag(trunk, {{COKE, 2}, {NOTES, 7}}), bag(trunk, {{COKE, 1}});
+        std::ofstream(folder + "options.txt") << "auto=1\nbrowse=1\nclosed=1\n";
+        game.pad.connected = game.pad.in_use = 1;
+        load(), run_for(25);
+        CHECK(bags_in(trunk) == 2 && units(COKE) == 9 && units(NOTES) == 15);
+        for (int b : game.nodes[trunk].kids) {
+            int kinds = 0;
+            for (int l : game.nodes[b].kids) kinds += !game.nodes[l].gone;
+            CHECK(game.nodes[b].gone || kinds == 1);
+        }
+        const int n = game.transfers;
+        run_for(20), tap(KEROSENE_PAD_X);
+        CHECK(game.transfers == n && prompt() == "" && !g->screen.is_open && !game.x_held && !game.list_ours);
+        // turned off: the screen is back
+        option(0, 0), run_for(3), tap(KEROSENE_PAD_X);
+        CHECK(g->screen.is_open);
+        option(0, 1), run_for(1);
+        CHECK(!g->screen.is_open && all_back());
+    });
+    test("the menu only shows what matters", [] {
+        const auto shown = [] { std::string s; for (int i = 0; i < 7; ++i) s += game.hidden.count(int(g->rows[i])) ? '-' : 'x'; return s; };
+        load();
+        CHECK(shown() == "xx-xxxx");
+        option(1, 1); CHECK(shown() == "xxx--xx");
+        option(0, 1); CHECK(shown() == "x----xx");
+        option(0, 0); CHECK(shown() == "xxx--xx");
+        option(1, 0); CHECK(shown() == "xx-xxxx");
+    });
+    test("tidying on the screen, also only putting the same loot together", [] {
+        bag(trunk, {{COKE, 4}, {NOTES, 8}}), bag(trunk, {{COKE, 3}, {NOTES, 7}});
+        open_screen();
+        CHECK(sees("TIDY BAGS"));
+        tap(KEROSENE_PAD_Y), run_for(6);
+        CHECK(game.transfers > 0 && units(COKE) == 9 && units(NOTES) == 15 && said("Same loot") && !sees("TIDY BAGS") && !g->screen.busy && game.anims == 0);
+    });
+    test("keyboard: its names, Esc leaves", [] {
+        bag(trunk, {{COKE, 3}});
+        std::ofstream(folder + "options.txt") << "browse=1\n";
+        load(), run_for(3), type(VK_SPACE);
+        CHECK(g->screen.is_open && sees("ESC") && sees("ENTER") && !sees(" LB"));
+        type(VK_RETURN); CHECK(sees("CHOOSE"));
+        type(VK_ESCAPE); CHECK(g->screen.is_open);
+        type(VK_ESCAPE); CHECK(!g->screen.is_open);
+    });
+    test("mouse: points, clicks, goes back", [] {
+        bag(trunk, {{COKE, 6}}), bag(trunk, {{COKE, 1}});
+        open_screen();
+        point(600, 300); CHECK(sees("1X COCAINE"));
+        click(); CHECK(sees("CHOOSE") && sees("BAG 2"));
+        click(2); CHECK(sees("CLOSE") && g->screen.is_open);
+        game.mouse.wheel += 120, run_for(0.1);
+        click(2); CHECK(!g->screen.is_open);
+    });
+    test("mouse held by the launcher: what it turns moves the pointer, the camera is put back", [] {
+        bag(trunk, {{COKE, 6}}), bag(trunk, {{COKE, 1}});
+        open_screen();
+        game.heading += 0.5f, run_for(0.05);  // 350 to the left, 240 up
+        game.pitch += 0.34f, run_for(0.05);
+        CHECK(std::fabs(game.heading - 0.4f) < 0.001f && std::fabs(game.pitch + 0.3f) < 0.001f && sees("1X COCAINE"));
+    });
+    test("walking away, the menu, a crash and a reload end it", [] {
+        bag(trunk, {{COKE, 3}});
+        open_screen();
+        game.ped.y = -20, run_for(0.5);
+        CHECK(!g->screen.is_open && all_back());
+        game.ped.y = -3, run_for(3), tap(KEROSENE_PAD_X); CHECK(g->screen.is_open);
+        game.state = KEROSENE_STATE_MENU_OPEN, run_for(0.1); CHECK(!g->screen.is_open && all_back());
+        game.state = 0, run_for(3), tap(KEROSENE_PAD_X); CHECK(g->screen.is_open);
+        g->in_tick = true, run_for(0.1); CHECK(g->fault && !g->screen.is_open && all_back());
+        kerosene_addon_shutdown();
+        world(), bag(trunk, {{COKE, 3}}), open_screen();
+        kerosene_addon_shutdown(); CHECK(all_back());
+    });
+    test("turned off in Kerosene's settings: says so and lets go", [] {
+        bag(trunk, {{COKE, 3}});
+        game.hud_off = true;
+        open_screen(), run_for(2);
+        CHECK(!g->screen.is_open && all_back() && said("HUD Widgets"));
+    });
+    test("Portuguese", [] {
+        bag(trunk, {{COKE, 3}, {NOTES, 1}});
+        game.language = int(joaat("pt-br"));
+        open_screen();
+        CHECK(sees("BOLSA 1") && sees("COCAÍNA") && sees("CÉDULAS MARCADAS (MÉDIAS)") && sees("SAIR"));
+    });
+    test("a native of the screen is missing: the rest works", [] {
+        bag(trunk, {{COKE, 3}}), bag(trunk, {{COKE, 2}});
+        game.missing.insert(TASK_CARRIABLE);
+        std::ofstream(folder + "options.txt") << "browse=1\n";
+        load(), run_for(3);
+        CHECK(prompt() == "Tidy bags");
+        press(), run_for(5); CHECK(bags_in(trunk) == 1);
     });
     test("a missing native: refuses to start", [] {
         game.missing.insert(INVENTORY_TRANSFER_ITEM);

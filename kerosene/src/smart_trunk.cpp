@@ -1,11 +1,14 @@
 // Smart Trunk for Kerosene (GTA VI 1.0.2.1): the addon version of scripts/smart_trunk.luau.
 //
 // Behind your car, trunk open or closed, A (Cross) packs the loot in that trunk into as few bags as possible. The prompt
-// is dark while there is nothing to tidy. The automatic does the same for all your trunks when you turn it on and
+// is dark while there is nothing to tidy. If no bag can be freed (any more), the same loot is put together. The automatic does the same for all your trunks when you turn it on and
 // when the game starts, and for a trunk you put a bag into. Bags you carry are left alone.
+// With the option "Manage the bags", X at the open trunk opens a screen instead of the game's list: tidy, move loot from
+// bag to bag, take some of it along, store the bags you carry.
 //
 // Idea: Jonas. Inventory code adapted from Merge Da Bags 1.0.4 by NaveeleaL (MIT), which credits Maxello1's Stash Bag
-// addon and Kerosene's inventory.cpp (github.com/ACDevkit/Kerosene, MIT) for the layout of the inventory. See LICENSE.
+// addon and Kerosene's inventory.cpp (github.com/ACDevkit/Kerosene, MIT) for the layout of the inventory. Adding a bag after
+// Real Garages VI by korpsicle (MIT), carrying one after ViceNET by trevaun23 (MIT). See LICENSE.
 #define NOMINMAX
 #include "kerosene_addon.h"
 
@@ -16,11 +19,12 @@
 #include <cstring>
 
 #include "core.h"
+#include "screen.h"
 #include "texts.h"
 
 #define ADDON_ID "io.github.jnsdias.smart-trunk"
 #define ADDON_NAME "Smart Trunk"
-#define ADDON_VERSION "1.1.2"
+#define ADDON_VERSION "1.2.0"
 
 using core::Bag;
 using core::Guid;
@@ -37,6 +41,7 @@ constexpr double BEHIND_FOR = 0.5;         // seconds behind the car before the 
 constexpr double AFTER_MENU = 0.3;         // the press that closed Kerosene's menu is not meant for the trunk
 constexpr double WAIT_AFTER_MOVE = 0.4;    // the game works a transfer off in a queue
 constexpr double WAIT_BEFORE_CHECK = 1.5;
+constexpr int MAX_PASSES = 6;  // of tidying, each one leaves fewer bags or fewer places with the same loot
 constexpr float LID_OPEN = 0.3f;           // of 1; with a big spoiler the lid does not open all the way
 // The game's own movement of bending into a trunk and moving things about, repeated while loot is moved
 constexpr char GESTURE_DICT[] = "gameplay@interaction_prop@veh_storage@car_sedan@outfit_swap@default@stand@2h@mid";
@@ -57,6 +62,25 @@ constexpr uint32_t ITEM_CARRIED = 0xADD53A2D;
 constexpr uint32_t ITEM_CARS = 0x87C367A9;
 constexpr uint32_t SLOT_LOOT = 0xE2F17C38;
 constexpr uint32_t SLOT_TRUNK = 0x23C538BE;
+constexpr uint32_t SLOT_CARRIED = 0x5E21B84F;  // where the bags of a character are
+constexpr uint32_t CARRY_SLOTS[] = {0x2A0DE6F6, 0x42ED18B0};
+constexpr uint32_t ITEM_PLAIN_BAG = 0x8C703474;
+// slotid_trunk_slot_0 to _5: each space of a trunk is a slot of its own. A trunk has two or six of them.
+constexpr uint32_t SPACES[] = {0x4161789E, 0x334BDC73, 0x56FC23D3, 0x487186BE, 0x7A26EA28, 0x69D54985};
+constexpr uint32_t ITEM_SIX_SPACES = 0xD9F82267;
+
+// ---- A carried bag: an object on the character, linked with the item ----
+constexpr uint64_t BAG_MODEL = 0xCC8B2EC5037E818D;
+constexpr uint32_t BAG_CONFIG = 0xF381087C;
+constexpr uint32_t BODY[] = {0x831E3BE5, 0xC9843C43};  // where the game itself hangs them: on the back, the second in the left hand
+
+// ---- Controls ----
+constexpr uint32_t LIST_CONTROL = 0xE3BF959B;                      // INPUT_CONTEXT_X
+constexpr uint32_t PAUSE_CONTROLS[] = {0xD82E0BD2, 0x4A903C11};    // INPUT_FRONTEND_PAUSE, INPUT_FRONTEND_PAUSE_ALTERNATE
+constexpr uint32_t LOOK_CONTROLS[] = {0xA987235F, 0xD2047988};     // INPUT_LOOK_LR, INPUT_LOOK_UD
+constexpr uint32_t HUD_CONTROLS[] = {0xCF8A4ECA, 0x0F39B3D4, 0x5FEF1B6D, 0xCF0B11DE, 0x51AA7A35};  // reveal HUD, radar
+constexpr float POINTER_SPEED = 700;  // units for one radian the mouse turned the camera
+constexpr uint32_t BUTTON_X = 0x4000;
 
 // ---- Natives, by the names in ViceHook's natives.h ----
 enum Native : uint64_t {
@@ -77,6 +101,8 @@ enum Native : uint64_t {
     PROMPT_END = 0x5DD527460855D969,
     PROMPT_DELETE = 0xB2EC30A6FF121772,
     // The mod works without these
+    ITEM_HAS_ANY_TAG = 0x3B4847F6025E2FB2,
+    ITEM_MAX_COUNT_IN_SLOT = 0x1D895AB517F1AF41,
     PROMPT_SET_ENABLED = 0xC59CF2DE75F04B2F,
     GET_CURRENT_LANGUAGE = 0x397CA033246E825A,
     GET_NUMBER_OF_VEHICLE_DOORS = 0x187C68171888220C,
@@ -86,7 +112,40 @@ enum Native : uint64_t {
     REMOVE_ANIM_DICT = 0xAC5CC2B9B89CEBAF,
     PLAY_ENTITY_SCRIPTED_ANIM = 0xB818030E885E113A,
     STOP_ANIM_TASK = 0x2BF15FF56800C95E,
+    // Only for the screen of the bags
+    INVENTORY_ADD_ITEM_BY_GUID = 0x89A26B655BE4EE2C,
+    SET_ITEM_FOR_ENTITY = 0x9B10D2F10DC7C11E,
+    GET_ITEM_OF_ENTITY = 0x55B7A478431ADA8F,
+    FIRST_ENTITY_PED_IS_CARRYING = 0xB0D3D66927F932D5,
+    BAGS_CARRIED = 0x0A39FD3BB0CC7794,
+    DELETE_ENTITY = 0x42E65B68B32C7387,
+    SET_ENTITY_AS_MISSION_ENTITY = 0xF7D1A79123E63D77,
+    REQUEST_CARRIABLE_CONFIG = 0xB91E61D3008BA4FC,
+    HAS_CARRIABLE_CONFIG_LOADED = 0x7B5833A6470AD5C0,
+    TASK_CARRIABLE = 0x0CA3380A0F4B08A6,
+    DISABLE_CONTROL_ACTION = 0xF863094301664992,
+    SET_INPUT_EXCLUSIVE = 0x11D6124E121B891A,
+    IS_CONTROL_JUST_PRESSED = 0xE224B6D0A7FBE8EF,
+    SET_HUD_ENABLED = 0xE51744387071BD00,
+    SET_SHOW_MINIMAP_OVERRIDE = 0xA1EA197B49682366,
+    CONTROLS_OFF = 0x72B00F2F7F2ACB0B,  // the game counts: exactly one back for each
+    CONTROLS_ON = 0xB715BE854CEFEE53,
+    GET_GAMEPLAY_CAM_COORD = 0xF467A691A6ACDFDF,
+    GET_GAMEPLAY_CAM_ROT = 0xA7D6A859FDAD2D4A,
+    GET_GAMEPLAY_CAM_FOV = 0x311391AF095691A5,
+    CREATE_CAMERA_WITH_PARAMS = 0xD81D29F467466460,
+    SET_CAM_ACTIVE = 0x9EC7FF3778D6A435,
+    RENDER_SCRIPT_CAMS = 0x1B6BD1B0CCD7EE98,
+    DESTROY_CAM = 0x2802AEBAB1981F49,
+    GET_CAM_RELATIVE_HEADING = 0xFB7667553B540AC9,
+    GET_CAM_RELATIVE_PITCH = 0x57FC07D866552144,
+    SET_CAM_RELATIVE_HEADING_AND_PITCH = 0x9DE5429C2D9AB686,
 };
+constexpr Native NEEDED_FOR_SCREEN[] = {GET_VEHICLE_DOOR_ANGLE_RATIO, INVENTORY_ADD_ITEM_BY_GUID, SET_ITEM_FOR_ENTITY, GET_ITEM_OF_ENTITY,
+    FIRST_ENTITY_PED_IS_CARRYING, BAGS_CARRIED, DELETE_ENTITY, SET_ENTITY_AS_MISSION_ENTITY, REQUEST_CARRIABLE_CONFIG, HAS_CARRIABLE_CONFIG_LOADED,
+    TASK_CARRIABLE, DISABLE_CONTROL_ACTION, SET_INPUT_EXCLUSIVE, IS_CONTROL_JUST_PRESSED, SET_HUD_ENABLED, SET_SHOW_MINIMAP_OVERRIDE, CONTROLS_OFF,
+    CONTROLS_ON, GET_GAMEPLAY_CAM_COORD, GET_GAMEPLAY_CAM_ROT, GET_GAMEPLAY_CAM_FOV, CREATE_CAMERA_WITH_PARAMS, SET_CAM_ACTIVE, RENDER_SCRIPT_CAMS,
+    DESTROY_CAM, GET_CAM_RELATIVE_HEADING, GET_CAM_RELATIVE_PITCH, SET_CAM_RELATIVE_HEADING_AND_PITCH};
 constexpr Native NEEDED[] = {PLAYER_PED_ID, IS_PED_ON_FOOT, DOES_ENTITY_EXIST, GET_ENTITY_COORDS, GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS,
     INVENTORY_ID_FROM_PED, INVENTORY_GUID_FROM_ITEM, INVENTORY_GET_ITEM, INVENTORY_GET_CHILD, INVENTORY_TRANSFER_ITEM};
 constexpr Native NEEDED_FOR_GESTURE[] = {GET_VEHICLE_DOOR_ANGLE_RATIO, HAS_ANIM_DICT_LOADED, REQUEST_ANIM_DICT, REMOVE_ANIM_DICT,
@@ -109,10 +168,15 @@ struct Found {
     Guid guid;
     int depth;
 };
+struct SoFar {  // the result of the passes of tidying that are done
+    int freed = 0, pass = 0;
+    bool grouped = false;
+};
 struct Job {  // a search through the inventory
     Mode mode;
     bool all_trunks = false;
     std::set<Guid> places;
+    SoFar so_far;
     int inv = 0;
     std::vector<Level> stack;
     bool whole = false;
@@ -123,12 +187,72 @@ struct Job {  // a search through the inventory
 };
 struct Work {  // moves to be sent, then the check
     int inv;
+    std::set<Guid> places;
+    SoFar so_far;
     std::vector<Bag> bags;
     core::Plan plan;
     core::Totals totals;
     size_t next = 0;
     double wait = 0;
-    bool stopped = false, checked_twice = false;
+    bool stopped = false, checked_twice = false, grouped = false, sent = false;
+    double time = 0;
+};
+struct Target {  // a bag that loot goes into
+    Guid id, place;
+    uint32_t item = 0;
+};
+struct Shift {  // one transfer
+    core::Stack loot;
+    Guid from;
+    Target to;
+    int64_t n = 0;
+};
+struct Sent {  // the last transfer, to go on as soon as the game has done it. The fixed times are the most to wait then.
+    bool on = false;
+    int inv = 0;
+    Guid loot, from;
+    uint32_t item = 0;
+    int64_t rest = 0;
+};
+enum class Step { NEXT, BAG, SEND, SETTLE, MOVED, SHOW, OBJECT, CONFIG, CARRY, LINKED, BACK,        // taking
+                  STORE, PLACE, TRUNK_BAG, INTO, EMPTIED, OFF, CLEAR, NOT_STORED };                // storing
+struct Taking {  // bags on their way between the trunk and the character
+    int inv = 0;
+    bool storing = false;
+    Step step = Step::NEXT;
+    double time = 0;
+    std::vector<Shift> sending;
+    std::set<Guid> known;
+    std::vector<uint32_t> kinds;
+    uint32_t slot = 0;
+    // taking
+    Guid holder;
+    Bag from;
+    double size = 1;
+    std::vector<core::Stack> parts;  // still to be sent; quantity: how many of it
+    int64_t left = 0;
+    std::set<Guid> used;
+    std::vector<Bag> fresh, show;
+    Target to;
+    bool whole = false, last = false, sent = false, stuck = false;
+    Entity object;
+    uint32_t ticket = 0, body = 0;
+    int count = 0, tries = 0, last_try = 0;
+    // storing
+    std::vector<Bag> bags;
+    Bag bag;
+    Guid trunk;
+    std::set<Guid> emptied;
+    Entity thing;
+    Guid thing_id;
+    bool full = false, back_again = false;
+    int cleared = 0;
+};
+struct Moving {  // loot from one bag of the trunk to another, or waiting for other work behind the screen
+    bool on = false, wait = false, read = false, sent = false;
+    double time = 0;
+    int inv = 0, seen = 0;
+    std::vector<Shift> parts;
 };
 struct Card {
     Entity car;
@@ -136,7 +260,7 @@ struct Card {
 };
 
 struct Options {
-    bool automatic = false, nothing = true, mix = true, movement = true, shortcut = true;
+    bool automatic = false, browse = false, closed = false, nothing = true, mix = true, movement = true, shortcut = true;
 };
 struct OptionRow {
     const char* key;
@@ -145,9 +269,11 @@ struct OptionRow {
 };
 constexpr OptionRow ROWS[] = {
     {"auto", &Options::automatic, &Texts::automatic, &Texts::automatic_desc},
+    {"browse", &Options::browse, &Texts::browse, &Texts::browse_desc},
+    {"closed", &Options::closed, &Texts::closed, &Texts::closed_desc},
     {"nothing", &Options::nothing, &Texts::nothing, &Texts::nothing_desc},
-    {"mix", &Options::mix, &Texts::mix, &Texts::mix_desc},
     {"movement", &Options::movement, &Texts::movement, &Texts::movement_desc},
+    {"mix", &Options::mix, &Texts::mix, &Texts::mix_desc},
     {"shortcut", &Options::shortcut, &Texts::shortcut, &Texts::shortcut_desc},
 };
 
@@ -157,6 +283,7 @@ struct Mod {
     const Texts* t = &ENGLISH;
     Options options;
     KeroItem auto_row = 0;
+    KeroItem rows[7] = {};  // all of them, like ROWS
 
     bool fault = false;  // something is wrong with the game's inventory: the mod stays off until it is reloaded
     bool in_tick = false;
@@ -168,6 +295,7 @@ struct Mod {
     std::vector<Found> cars;  // where the cars are in the inventory, so that a look into the trunks does not search everything
     bool cars_known = false;
     int last_inv = 0;
+    std::set<uint32_t> asked;  // see ask_sizes()
     core::Watcher watcher;
     double watch_timer = 0;
     bool tidy_trunks = false;  // the automatic was just turned on: all trunks are due once
@@ -197,8 +325,31 @@ struct Mod {
     double gesture_time = 0, gesture_finish = 0;
 
     double tap_left = 0;  // time left for the second tap of the shortcut
+
+    int snapshots = 0;  // counts them
+    Sent sent;
+    bool has_taking = false;
+    Taking taking;
+
+    screen::Screen screen;  // of the bags
+    KeroHud hud = 0;
+    bool screen_ok = true;
+    Guid screen_place;
+    int screen_seen = 0;
+    std::map<Guid, size_t> numbers;  // the bags keep their numbers until the screen is opened again
+    std::map<uint32_t, double> prices;  // 0: not known
+    Moving moving;
+    bool has_x = false, x_was = true, x_ours = false;
+    Guid x_place;  // the trunk that X opens
+    double keep_left = 0, keep_for = 0;
+    bool hud_hidden = false;
+    int still = 0;  // our camera, -1: could not be made
+    bool has_angle = false, mouse_known = false, mouse_moves = false;
+    float heading = 0, pitch = 0, mouse_x = 0, mouse_y = 0;
+    int wheel = 0;
 };
 Mod* g = nullptr;
+HMODULE own_module = nullptr;
 
 void log(const char* format, ...) {
     char text[512];
@@ -367,6 +518,7 @@ bool start(Mode mode, bool all_trunks = false, const std::set<Guid>& places = {}
     const int inv = current_inventory();
     if (inv != g->last_inv) {  // loading screen, other save or other character
         g->last_inv = inv;
+        g->asked.clear();
         g->cars_known = g->has_snapshot = false;
         g->cars.clear();
         g->watcher.reset();
@@ -398,6 +550,8 @@ bool read_bag(int inv, const Record& r, bool trunk, Bag& bag) {
     bag.item = r.item;
     bag.trunk = trunk;
     bag.partial = r.kids > MAX_STACKS;
+    bag.slot = r.slot;
+    bag.kids = r.kids;
     for (uint32_t i = 0; i < std::min(r.kids, MAX_STACKS); ++i) {
         Record loot;
         if (!read_child(inv, r.guid, i, loot) || loot.slot != SLOT_LOOT) continue;
@@ -411,6 +565,14 @@ bool read_bag(int inv, const Record& r, bool trunk, Bag& bag) {
     }
     return true;
 }
+
+void say_result(const SoFar& r, const std::string& unknown) {
+    if (r.freed <= 0 && r.grouped) say(g->t->grouped);
+    else if (!unknown.empty()) say(text(g->t->partial, r.freed, unknown.c_str()));
+    else say(text(g->t->merged, r.freed));
+}
+
+void make_plan(Job& done);
 
 void check(const std::vector<Bag>& found) {
     Work& w = g->work;
@@ -431,10 +593,13 @@ void check(const std::vector<Bag>& found) {
         say(g->t->changed);
         return;
     }
-    const int freed = int(w.bags.size()) - int(found.size());
+    Job next;
+    next.inv = w.inv, next.places = w.places, next.found = found, next.so_far = w.so_far;
+    next.so_far.freed += int(w.bags.size()) - int(found.size());
+    next.so_far.grouped = next.so_far.grouped || w.grouped;
     if (w.stopped) say(g->t->stopped);
-    else if (!w.plan.unknown.empty()) say(text(g->t->partial, freed, w.plan.unknown.c_str()));
-    else say(text(g->t->merged, freed));
+    else if (++next.so_far.pass >= MAX_PASSES) say_result(next.so_far, w.plan.unknown);
+    else make_plan(next);  // on until there is nothing left to do: a freed bag can leave the same loot in two others
 }
 
 void make_plan(Job& done) {
@@ -442,8 +607,20 @@ void make_plan(Job& done) {
         for (const Bag& b : done.found)
             if (b.trunk) done.places.insert(b.place);
     core::Plan plan = core::plan(done.found, &done.places, !g->options.mix);
+    bool grouped = false;
+    if (plan.moves.empty()) {  // no bag can be freed: at least the same loot together
+        for (const Guid& place : done.places) {
+            const std::vector<core::Move> moves = core::regroup(done.found, place, !g->options.mix);
+            plan.moves.insert(plan.moves.end(), moves.begin(), moves.end());
+        }
+        grouped = !plan.moves.empty();
+    }
     if (plan.moves.empty()) {
         g->watcher.accept(done.found);
+        if (done.so_far.pass) {
+            say_result(done.so_far, plan.unknown);
+            return;
+        }
         log("trunk checked, nothing to move%s%s", plan.unknown.empty() ? "" : ", size unknown: ", plan.unknown.c_str());
         return;
     }
@@ -452,11 +629,32 @@ void make_plan(Job& done) {
     w.totals = core::totals(done.found);
     w.bags = done.found;
     w.plan = std::move(plan);
+    w.grouped = grouped;
+    w.places = done.places;
+    w.so_far = done.so_far;
     g->work = std::move(w);
     g->has_work = true;
 }
 
 void set_auto(bool on);
+
+// The game knows how much of a bag each kind of loot takes. Asked once per kind and save.
+void ask_sizes(const std::vector<Bag>& found) {
+    if (!nativeExists(ITEM_HAS_ANY_TAG) || !nativeExists(ITEM_MAX_COUNT_IN_SLOT)) return;
+    constexpr int COUNT = int(sizeof core::SIZE_TAGS / sizeof core::SIZE_TAGS[0]);
+    for (const Bag& bag : found)
+        for (const core::Stack& s : bag.stacks) {
+            if (!g->asked.insert(s.item).second) continue;
+            alignas(16) uint32_t tags[COUNT], out[4] = {};
+            for (int i = 0; i < COUNT; ++i) tags[i] = core::SIZE_TAGS[i][0];
+            const bool hit = yes(ITEM_HAS_ANY_TAG, s.item, &tags[0], COUNT, &out[0], 0u);
+            const int most = vh::invoke<int>(ITEM_MAX_COUNT_IN_SLOT, s.item, SLOT_LOOT, 0u);
+            const double size = hit && out[0] < uint32_t(COUNT) ? core::SIZE_TAGS[out[0]][1] / core::BAG_UNITS : 0;
+            log("size of %s: %g, counted with %g until now, at most %d", core::name_of(s.item).c_str(), size, core::size_of(s.item), most);
+            // If the number is full before the bag, which the planning does not know, the loot is left alone.
+            if (size > 0) core::told[s.item] = most * size < 1 ? 0 : size;
+        }
+}
 
 void finish() {
     Job done = std::move(g->job);
@@ -471,8 +669,10 @@ void finish() {
         g->cars = done.cars;
         g->cars_known = true;
     }
+    ask_sizes(done.found);
     g->snapshot = done.found;
     g->has_snapshot = true;
+    ++g->snapshots;
     g->trunks = done.trunks;
     g->untidy.clear();
     if (done.mode == Mode::WATCH) {
@@ -524,34 +724,68 @@ void step() {
 
 // ---- Moving ---------------------------------------------------------------------------------------------------------
 
-bool send(const Work& w, const core::Move& m) {
-    const Bag &from = w.bags[m.from], &to = w.bags[m.to];
-    const core::Stack& loot = from.stacks[m.stack];
+bool sent_done() {
+    const Sent& last = g->sent;
+    if (!last.on) return true;
+    Record r;
+    const bool there = current_inventory() == last.inv && read_record(last.inv, last.loot, r);
+    if (there && r.item == last.item && r.parent == last.from && r.quantity > last.rest) return false;
+    g->sent.on = false;
+    return true;
+}
+
+bool send(int inv, const Shift& m) {
     // Look again right before the call: both records must still be what the search saw.
-    if (current_inventory() != w.inv) {
+    if (current_inventory() != inv) {
         log("another character or save, rest skipped");
         return false;
     }
     Record now, target;
-    if (!read_record(w.inv, loot.guid, now) || !read_record(w.inv, to.id, target) || now.item != loot.item || now.slot != SLOT_LOOT ||
-        now.quantity < m.n || now.parent != from.id || target.item != to.item || target.parent != to.place) {
+    if (!read_record(inv, m.loot.guid, now) || !read_record(inv, m.to.id, target) || now.item != m.loot.item || now.slot != SLOT_LOOT ||
+        now.quantity < m.n || now.parent != m.from || target.item != m.to.item || target.parent != m.to.place) {
         log("the bags changed in between, rest skipped");
         return false;
     }
     // (from inventory, to inventory, loot GUID, quantity, target bag GUID, slot, 16 bytes result)
-    GuidBuffer what(loot.guid), where(to.id), out;
-    const bool ok = yes(INVENTORY_TRANSFER_ITEM, w.inv, w.inv, &what, m.n, &where, SLOT_LOOT, &out);
-    log("MOVE %lldx %s from %s to %s: %s", (long long)m.n, core::name_of(loot.item).c_str(), hex(from.id).c_str(), hex(to.id).c_str(), ok ? "ok" : "refused");
+    GuidBuffer what(m.loot.guid), where(m.to.id), out;
+    const bool ok = yes(INVENTORY_TRANSFER_ITEM, inv, inv, &what, m.n, &where, SLOT_LOOT, &out);
+    log("MOVE %lldx %s from %s to %s: %s", (long long)m.n, core::name_of(m.loot.item).c_str(), hex(m.from).c_str(), hex(m.to.id).c_str(), ok ? "ok" : "refused");
+    g->sent.on = ok;
+    g->sent.inv = inv, g->sent.loot = m.loot.guid, g->sent.from = m.from, g->sent.item = now.item, g->sent.rest = now.quantity - m.n;
     return ok;
+}
+Target target_of(const Bag& bag) {
+    Target t;
+    t.id = bag.id, t.place = bag.place, t.item = bag.item;
+    return t;
+}
+Shift shift_of(const core::Stack& loot, const Guid& from, const Target& to, int64_t n) {
+    Shift m;
+    m.loot = loot, m.from = from, m.to = to, m.n = n;
+    return m;
+}
+template <typename T>
+T take_first(std::vector<T>& list) {
+    T first = std::move(list.front());
+    list.erase(list.begin());
+    return first;
 }
 
 // One transfer at a time, then a new search that compares the loot with what was there before.
 void work_off(double dt) {
     Work& w = g->work;
     w.wait -= dt;
-    if (w.wait > 0) return;
-    if (w.next < w.plan.moves.size() && !w.stopped) {
-        w.stopped = !send(w, w.plan.moves[w.next]);
+    w.time += dt;
+    const bool all_sent = w.next >= w.plan.moves.size();
+    const bool soon = w.sent && w.time > (all_sent ? 0.2 : 0) && sent_done();
+    if (w.wait > 0 && !soon) return;
+    w.sent = false;
+    if (!all_sent && !w.stopped) {
+        const core::Move& m = w.plan.moves[w.next];
+        const Bag &from = w.bags[m.from], &to = w.bags[m.to];
+        w.sent = send(w.inv, shift_of(from.stacks[m.stack], from.id, target_of(to), m.n));
+        w.stopped = !w.sent;
+        w.time = 0;
         ++w.next;
         w.wait = w.stopped || w.next >= w.plan.moves.size() ? WAIT_BEFORE_CHECK : WAIT_AFTER_MOVE;
         return;
@@ -789,6 +1023,7 @@ int make_prompt(const char* label) {
 }
 
 void hide_prompt() {
+    g->has_x = false;
     if (g->prompt) hudPromptDelete(g->prompt);
     g->prompt = 0;
 }
@@ -832,7 +1067,7 @@ bool untidy(const Guid& place) {
     const auto known = g->untidy.find(place);
     if (known != g->untidy.end()) return known->second;
     const std::set<Guid> places = {place};
-    return g->untidy[place] = !core::plan(g->snapshot, &places, !g->options.mix).moves.empty();
+    return g->untidy[place] = !core::plan(g->snapshot, &places, !g->options.mix).moves.empty() || !core::regroup(g->snapshot, place, !g->options.mix).empty();
 }
 
 // Motorcycles and the like have no doors.
@@ -854,6 +1089,957 @@ void describe(const Guid& place) {
     }
 }
 
+void tidy(const Guid& place, bool on_screen) {
+    if (g->has_taking || working()) return;
+    g->has_job = false;
+    if (start(Mode::AUTO, false, {place}) && !on_screen) gesture_start();
+}
+
+// ---- Bags between the trunk and the character -----------------------------------------------------------------------
+// The loot itself is moved. Only a bag is asked for, with the game's own command for adding an item, and only if none of
+// those that are there has the room.
+
+constexpr uint32_t ADD_NUMBER_AT = 0x3EAE9ED;  // in the command's code: the number that the type of a request must have at +0x10
+
+bool add_bag(int inv, const Guid& holder, uint32_t item, uint32_t slot) {
+    uint32_t code[2] = {};
+    if (!reader.base || reader.dead || !read(reader.base + ADD_NUMBER_AT, code, sizeof code) || code[0] != 0xDF027728 || code[1] != 0xD21B3990) {
+        log("take: other version of the game, no bag asked for");
+        return false;
+    }
+    Buffer request;
+    const auto put = [&](int at, const auto& v) { memcpy(request.b + at, &v, sizeof v); };
+    put(0x00, reader.base + ADD_NUMBER_AT - 0x10);
+    put(0x08, 0x9E01FDABu);  // the reason: the game's own transfer
+    put(0x24, item);
+    put(0x28, 1u);
+    put(0x2C, holder);
+    put(0x3C, slot);
+    const uint32_t result = vh::invoke<uint32_t>(INVENTORY_ADD_ITEM_BY_GUID, inv, &request);
+    log("take: asked for bag %08X at slot %08X: %08X", item, slot, result);
+    return true;
+}
+
+std::vector<Record> holders(int inv) {
+    std::vector<Record> all;
+    for (uint32_t slot : SLOTS_CHARACTER) {
+        GuidBuffer none, who, at;
+        Record r;
+        if (!yes(INVENTORY_GUID_FROM_ITEM, inv, &none, ITEM_CHARACTER, slot, &who) || who.id.empty()) continue;
+        if (!yes(INVENTORY_GUID_FROM_ITEM, inv, &who, ITEM_CARRIED, SLOT_CARRIED, &at) || at.id.empty() || !read_record(inv, at.id, r)) continue;
+        if (std::none_of(all.begin(), all.end(), [&](const Record& h) { return h.guid == r.guid; })) all.push_back(r);
+    }
+    return all;
+}
+
+std::vector<Record> children(int inv, const Guid& id) {
+    std::vector<Record> list;
+    Record r, child;
+    if (!read_record(inv, id, r)) return list;
+    for (uint32_t i = 0; i < std::min(r.kids, 64u); ++i)
+        if (read_child(inv, id, i, child)) list.push_back(child);
+    return list;
+}
+
+std::vector<Bag> carried_bags(int inv) {
+    std::vector<Bag> bags;
+    for (const Record& h : holders(inv))
+        for (uint32_t i = 0; i < std::min(h.kids, 8u); ++i) {
+            Record r;
+            Bag bag;
+            if (read_child(inv, h.guid, i, r) && read_bag(inv, r, false, bag)) bags.push_back(std::move(bag));
+        }
+    return bags;
+}
+
+// The bags the character carries, as far as they hold loot only
+std::vector<Bag> own_bags(int inv, int* all = nullptr) {
+    std::vector<Bag> list = inv ? carried_bags(inv) : std::vector<Bag>();
+    if (all) *all = int(list.size());
+    list.erase(std::remove_if(list.begin(), list.end(), [](const Bag& b) { return b.stacks.empty() || b.kids != b.stacks.size(); }), list.end());
+    return list;
+}
+
+void describe_carried(const char* what, const std::vector<Bag>& bags) {
+    log("take: %s, carried bags: %d", what, int(bags.size()));
+    for (const Bag& bag : bags) {
+        std::string loot;
+        for (const core::Stack& s : bag.stacks) loot += (loot.empty() ? "" : ", ") + std::to_string(s.quantity) + "x " + core::name_of(s.item);
+        log("take:   %s item %08X slot %08X: %s", hex(bag.id).c_str(), bag.item, bag.slot, loot.c_str());
+    }
+}
+
+int64_t room_in(double fill, double size) { return fill < 0 || size <= 0 ? 0 : std::max<int64_t>(int64_t(std::floor((1 - fill) / size + 0.0001)), 0); }
+
+// Takes loot along: first into the bags that are carried, the rest into new ones, never more than the two the game allows.
+void take(const std::vector<core::Stack>& parts, const Bag& from, int64_t n, bool whole) {
+    if (g->has_taking || g->has_work || g->fault || parts.empty()) return;
+    const int inv = current_inventory();
+    const std::vector<Record> held = inv ? holders(inv) : std::vector<Record>();
+    if (held.size() != 1) {
+        log("take: places to carry a bag: %d", int(held.size()));
+        say(g->t->not_taken);
+        return;
+    }
+    if (whole) log("take: a whole bag");
+    else log("take: %lldx %s", (long long)n, core::name_of(parts[0].item).c_str());
+    describe_carried("before", carried_bags(inv));
+    Taking t;
+    t.inv = inv, t.holder = held[0].guid, t.from = from, t.whole = whole;
+    t.size = core::size_of(parts[0].item) > 0 ? core::size_of(parts[0].item) : 1;
+    int64_t left = n;
+    for (core::Stack s : parts) {
+        s.quantity = std::min(s.quantity, left);
+        if (s.quantity > 0) t.parts.push_back(s), t.left += s.quantity, left -= s.quantity;
+    }
+    g->taking = std::move(t);
+    g->has_taking = true;
+}
+
+Entity player() {
+    const Entity ped = vh::invoke<Entity>(PLAYER_PED_ID);
+    return valid(ped) ? ped : Entity{};
+}
+Entity on_back(const Entity& ped) {  // none: not valid()
+    if (!ped.valid()) return {};
+    const Entity thing = vh::invoke<Entity>(FIRST_ENTITY_PED_IS_CARRYING, ped);
+    return valid(thing) ? thing : Entity{};
+}
+bool nothing_on_back() {
+    const Entity ped = player();
+    return ped.valid() && !on_back(ped).valid();
+}
+Guid item_of(const Entity& thing) {
+    GuidBuffer inv, id;
+    vh::invoke<void>(GET_ITEM_OF_ENTITY, thing, &inv, &id);
+    return id.id;
+}
+void delete_entity(Entity thing) {
+    alignas(16) Entity handle[2] = {thing, {}};  // the game writes to it
+    vh::invoke<void>(DELETE_ENTITY, &handle[0]);
+}
+
+void next_step(Step step) { g->taking.step = step, g->taking.time = 0; }
+void taking_over(const char* words = nullptr) {
+    g->has_taking = false;
+    if (words) say(words);
+}
+
+// The object is made by Kerosene, in a job, as that has to wait for the game. A result nobody waits for any more is deleted.
+struct Spawn {
+    uint32_t ticket = 0;
+    int state = 0;  // 1: on its way, 2: there, 3: failed
+    float x = 0, y = 0, z = 0;
+    Entity object;
+} spawn;
+
+void KEROSENE_CALL spawn_bag(void* user) {
+    const uint32_t ticket = uint32_t(reinterpret_cast<uintptr_t>(user));
+    if (!g || spawn.ticket != ticket) return;
+    const KeroseneApiV1* api = g->api;
+    uint64_t handle[2] = {};
+    const int32_t result = api->spawn_object(api->context, BAG_MODEL, spawn.x, spawn.y, spawn.z, 0, handle);
+    if (!g) return;
+    if (spawn.ticket != ticket) {
+        if (result == KEROSENE_OK) api->delete_spawned(api->context, handle);
+        return;
+    }
+    memcpy(&spawn.object, handle, sizeof handle);
+    spawn.state = result == KEROSENE_OK ? 2 : 3;
+    if (result != KEROSENE_OK) log("take: the object was not made: %d", int(result));
+}
+
+// The loot must not stay in a bag nobody can see: back to where it was
+void show_failed(const char* why) {
+    Taking& t = g->taking;
+    log("take: the bag cannot be seen: %s", why);
+    ++spawn.ticket;
+    spawn.state = 0;
+    if (valid(t.object)) delete_entity(t.object);  // our own, nothing is in it
+    t.object = {};
+    std::vector<Bag> hidden;
+    for (Bag& bag : carried_bags(t.inv))
+        if (std::any_of(t.show.begin(), t.show.end(), [&](const Bag& b) { return b.id == bag.id; })) hidden.push_back(bag);
+    Record from;
+    if (!read_record(t.inv, t.from.id, from)) {  // the game removed the emptied bag from the trunk: a new one there
+        Taking back;
+        back.inv = t.inv, back.storing = back.back_again = true, back.step = Step::STORE;
+        back.bags = hidden, back.trunk = t.from.place;
+        g->taking = std::move(back);
+        return;
+    }
+    t.sending.clear();
+    for (const Bag& bag : hidden)
+        for (const core::Stack& s : bag.stacks) t.sending.push_back(shift_of(s, bag.id, target_of(t.from), s.quantity));
+    next_step(Step::BACK);
+}
+
+void show_bag() {
+    Taking& t = g->taking;
+    const Entity ped = player();
+    if (!ped.valid()) {
+        taking_over();
+        return;
+    }
+    switch (t.step) {
+    case Step::SHOW: {
+        t.object = {};
+        if (t.show.empty()) {
+            describe_carried("done", carried_bags(t.inv));
+            taking_over(t.left > 0 ? g->t->not_all_taken : nullptr);
+            return;
+        }
+        t.count = vh::invoke<int>(BAGS_CARRIED, ped);
+        const Vector3 at = vh::invoke<Vector3>(GET_ENTITY_COORDS, ped, 0);
+        spawn.state = 1, spawn.x = at.x, spawn.y = at.y, spawn.z = at.z + 1.2f, spawn.object = {};
+        ++spawn.ticket;
+        log("take: object asked for, bags on the character: %d", t.count);
+        if (g->api->post_job(g->api->context, ADDON_NAME, spawn_bag, reinterpret_cast<void*>(uintptr_t(spawn.ticket))) != KEROSENE_OK) {
+            show_failed("no object asked for");
+            return;
+        }
+        vh::invoke<void>(REQUEST_CARRIABLE_CONFIG, BAG_CONFIG, ped);
+        t.tries = on_back(ped).valid() ? 1 : 0;  // one hangs there already: begin with the second place
+        t.last_try = t.tries + 4;
+        next_step(Step::OBJECT);
+        return;
+    }
+    case Step::OBJECT:
+        if (spawn.state == 2 && valid(spawn.object)) {
+            t.object = spawn.object;
+            vh::invoke<void>(SET_ENTITY_AS_MISSION_ENTITY, t.object, 1, 1);
+            next_step(Step::CONFIG);
+        } else if (spawn.state != 1 || t.time > 20) {
+            show_failed(spawn.state == 1 ? "the object took too long" : "no object");
+        }
+        return;
+    case Step::CONFIG:
+        if (yes(HAS_CARRIABLE_CONFIG_LOADED, BAG_CONFIG, ped)) {
+            t.body = BODY[t.tries % 2];
+            vh::invoke<void>(TASK_CARRIABLE, t.object, BAG_CONFIG, ped, t.body, 0);
+            ++t.tries;
+            next_step(Step::CARRY);
+        } else if (t.time > 5) {
+            show_failed("the way to carry it did not load");
+        }
+        return;
+    case Step::CARRY:
+        if (on_back(ped) == t.object || vh::invoke<int>(BAGS_CARRIED, ped) > t.count) {
+            const Bag bag = take_first(t.show);
+            GuidBuffer id(bag.id);
+            vh::invoke<void>(SET_ITEM_FOR_ENTITY, t.inv, t.object, &id);
+            log("take: carried at %08X after %.2f s, linked with %s, bags on the character: %d", t.body, t.time, hex(bag.id).c_str(), vh::invoke<int>(BAGS_CARRIED, ped));
+            next_step(Step::LINKED);
+        } else if (t.time > 1.5) {
+            if (t.tries >= t.last_try) show_failed("not carried");
+            else next_step(Step::CONFIG);
+        }
+        return;
+    default:
+        if (t.time > (t.show.empty() ? 0.05 : 0.5)) next_step(Step::SHOW);  // the next one, if any
+    }
+}
+
+uint32_t free_space(const Record& trunk, const std::vector<Record>& inside) {  // 0: none
+    std::set<uint32_t> used;
+    bool many = trunk.item == ITEM_SIX_SPACES;
+    for (const Record& child : inside) {
+        used.insert(child.slot);
+        many = many || std::find(SPACES + 2, SPACES + 6, child.slot) != SPACES + 6;
+    }
+    for (int i = 0; i < (many ? 6 : 2); ++i)
+        if (!used.count(SPACES[i])) return SPACES[i];
+    return 0;
+}
+
+// Into the room the bags in the trunk still have. All of it into one bag, the one that has most of the same loot and then
+// the fullest; with `spread` into several, to the same loot first. Empty if not all of it fits.
+std::vector<Shift> into_bags(int inv, const std::vector<Record>& inside, const Bag& bag, bool spread) {
+    struct Other {
+        Bag bag;
+        double free;
+        std::set<uint32_t> has;
+        int same;
+    };
+    std::vector<Other> others;
+    std::vector<Shift> moves;
+    const double need = core::fill_of(bag);
+    if (need < 0) return moves;
+    for (const Record& child : inside) {
+        Other o;
+        if (!child.kids || !read_bag(inv, child, true, o.bag)) continue;
+        o.free = 1 - core::fill_of(o.bag), o.same = 0;
+        if (o.free > 1) continue;  // not known
+        for (const core::Stack& s : o.bag.stacks) o.has.insert(s.item);
+        for (const core::Stack& s : bag.stacks) o.same += int(o.has.count(s.item));
+        others.push_back(std::move(o));
+    }
+    std::sort(others.begin(), others.end(), [](const Other& a, const Other& b) {
+        if (a.same != b.same) return a.same > b.same;
+        if (a.free != b.free) return a.free < b.free;
+        return a.bag.id < b.bag.id;
+    });
+    for (const Other& o : others) {
+        if (o.free + core::EPS < need) continue;
+        for (const core::Stack& s : bag.stacks) moves.push_back(shift_of(s, bag.id, target_of(o.bag), s.quantity));
+        return moves;
+    }
+    if (!spread) return moves;
+    std::vector<core::Stack> order = bag.stacks;
+    std::sort(order.begin(), order.end(), [](const core::Stack& a, const core::Stack& b) {
+        const double x = core::size_of(a.item), y = core::size_of(b.item);
+        return x != y ? x > y : a.guid < b.guid;
+    });
+    for (const core::Stack& s : order) {
+        const double size = core::size_of(s.item);
+        int64_t left = s.quantity;
+        for (const bool any : {false, true})
+            for (Other& o : others) {
+                const int64_t n = any || o.has.count(s.item) ? std::min(left, room_in(1 - o.free, size)) : 0;
+                if (n <= 0) continue;
+                moves.push_back(shift_of(s, bag.id, target_of(o.bag), n));
+                o.free -= double(n) * size;
+                o.has.insert(s.item);
+                left -= n;
+            }
+        if (left > 0) return {};
+    }
+    return moves;
+}
+
+// Puts the bags of the character into the trunk: into a bag there that has the room for it, or into a new one if there is
+// a space, or shared out among several. Then the empty one goes.
+void store(const Guid& trunk) {
+    if (g->has_taking || g->has_work || g->fault) return;
+    Taking t;
+    t.inv = current_inventory();
+    t.bags = own_bags(t.inv);
+    if (t.bags.empty()) return;
+    describe_carried("store", t.bags);
+    t.storing = true, t.step = Step::STORE, t.trunk = trunk;
+    t.thing = on_back(player());
+    if (t.thing.valid()) {
+        t.thing_id = item_of(t.thing);
+        log("store: on the back: %s", hex(t.thing_id).c_str());
+        std::stable_partition(t.bags.begin(), t.bags.end(), [&](const Bag& b) { return b.id == t.thing_id; });  // the one that can be reached first
+    }
+    g->taking = std::move(t);
+    g->has_taking = true;
+}
+
+// Takes the object of an emptied bag off the character; true if there was one
+bool take_off() {
+    Taking& t = g->taking;
+    const Entity thing = on_back(player());
+    if (!thing.valid()) return false;
+    const Guid id = thing == t.thing ? t.thing_id : item_of(thing);
+    if (!t.emptied.count(id)) {
+        log("store: stays on the back: %s", hex(id).c_str());
+        return false;
+    }
+    log("store: takes the empty bag off the back: %s", hex(id).c_str());
+    vh::invoke<void>(SET_ENTITY_AS_MISSION_ENTITY, thing, 1, 1);
+    delete_entity(thing);
+    t.emptied.erase(id);
+    return true;
+}
+
+void store_step() {
+    Taking& t = g->taking;
+    switch (t.step) {
+    case Step::STORE: {
+        if (t.bags.empty()) {
+            next_step(t.full ? Step::NOT_STORED : Step::CLEAR);
+            return;
+        }
+        t.bag = take_first(t.bags);
+        Record trunk;
+        const bool there = read_record(t.inv, t.trunk, trunk);
+        const std::vector<Record> inside = children(t.inv, t.trunk);
+        if (t.back_again || (there && (free_space(trunk, inside) || !into_bags(t.inv, inside, t.bag, true).empty()))) {
+            next_step(Step::PLACE);
+        } else {
+            t.full = true;
+            log("store: no space in the trunk %08X", trunk.item);
+            next_step(Step::STORE);  // the other bag may still fit
+        }
+        return;
+    }
+    case Step::PLACE: {
+        Record trunk;
+        if (!read_record(t.inv, t.trunk, trunk)) {
+            next_step(Step::NOT_STORED);
+            return;
+        }
+        const std::vector<Record> inside = children(t.inv, t.trunk);
+        t.slot = free_space(trunk, inside);
+        t.sending = into_bags(t.inv, inside, t.bag, !t.slot);  // a space is only taken if no bag has the room
+        if (!t.sending.empty()) {
+            log("store: into the bags that are there, transfers: %d", int(t.sending.size()));
+            next_step(Step::INTO);
+            return;
+        }
+        t.known.clear();
+        for (const Record& child : inside) t.known.insert(child.guid);
+        t.kinds = {ITEM_PLAIN_BAG};
+        next_step(t.slot && add_bag(t.inv, t.trunk, t.bag.item, t.slot) ? Step::TRUNK_BAG : Step::NOT_STORED);
+        return;
+    }
+    case Step::TRUNK_BAG:
+        for (const Record& child : children(t.inv, t.trunk)) {
+            if (t.known.count(child.guid)) continue;
+            log("store: new bag %s, item %08X slot %08X after %.2f s", hex(child.guid).c_str(), child.item, child.slot, t.time);
+            Target to;
+            to.id = child.guid, to.place = t.trunk, to.item = child.item;
+            t.sending.clear();
+            for (const core::Stack& s : t.bag.stacks) t.sending.push_back(shift_of(s, t.bag.id, to, s.quantity));
+            next_step(Step::INTO);
+            return;
+        }
+        if (t.time <= 3) return;
+        if (!t.kinds.empty() && add_bag(t.inv, t.trunk, take_first(t.kinds), t.slot)) t.time = 0;
+        else next_step(Step::NOT_STORED);
+        return;
+    case Step::INTO:
+        if (t.time <= 0.15 && !sent_done()) return;
+        t.time = 0;
+        if (t.sending.empty()) next_step(Step::EMPTIED);
+        else if (!send(t.inv, take_first(t.sending))) next_step(Step::NOT_STORED);
+        return;
+    case Step::EMPTIED: {
+        if (t.time <= 0.05) return;
+        Record r;
+        const bool there = read_record(t.inv, t.bag.id, r);
+        if (there && t.time <= 0.6) return;  // the game removes the empty bag itself, only then is there no need to wait
+        if (there && r.kids > 0) {
+            if (t.time > 3) {
+                log("store: the carried bag is not empty");
+                next_step(Step::NOT_STORED);
+            }
+            return;
+        }
+        log("store: the carried bag %s", there ? "is empty" : "is gone");
+        t.emptied.insert(t.bag.id);
+        next_step(Step::OFF);
+        return;
+    }
+    case Step::OFF:
+        if (t.time <= 0.3 && !nothing_on_back()) return;
+        take_off();
+        next_step(Step::STORE);
+        return;
+    default:  // CLEAR and NOT_STORED: whatever empty bag is still there
+        if (t.time <= 0.3 && !nothing_on_back()) return;
+        if (++t.cleared <= 3 && take_off()) {
+            t.time = 0;
+            return;
+        }
+        describe_carried("stored", carried_bags(t.inv));
+        taking_over(t.step == Step::CLEAR ? t.back_again ? g->t->taken_back : g->t->stored
+                    : t.back_again        ? g->t->bag_hidden
+                    : t.full              ? g->t->trunk_full
+                                          : g->t->not_stored);
+    }
+}
+
+// Where the next of the loot goes: a bag that is carried, one that was just made, or one still to be asked for
+void take_next() {
+    Taking& t = g->taking;
+    const std::vector<Bag> bags = carried_bags(t.inv);
+    const Bag* to = nullptr;
+    int64_t room = 0;
+    for (const Bag& bag : bags) {
+        const int64_t fits = t.whole || t.used.count(bag.id) ? 0 : room_in(core::fill_of(bag), t.size);
+        if (fits > room) to = &bag, room = fits;
+    }
+    t.sending.clear();
+    if (t.whole && !t.fresh.empty()) {
+        t.to = target_of(t.fresh[0]);
+        double free = 1;
+        for (const core::Stack& part : t.parts) {  // all of it, unless the game had put more than 100 % into the bag
+            const double size = core::size_of(part.item);
+            const int64_t some = std::min(part.quantity, room_in(1 - free, size));
+            if (some <= 0) continue;
+            t.sending.push_back(shift_of(part, t.from.id, t.to, some));
+            free -= double(some) * size;
+            t.left -= some;
+        }
+        t.last = true;
+        next_step(Step::SEND);
+    } else if (t.left > 0 && to) {
+        t.to = target_of(*to);
+        t.used.insert(to->id);
+        room = std::min(room, t.left);
+        t.left -= room;
+        while (room > 0) {
+            core::Stack& part = t.parts.front();
+            const int64_t some = std::min(part.quantity, room);
+            t.sending.push_back(shift_of(part, t.from.id, t.to, some));
+            part.quantity -= some;
+            room -= some;
+            if (!part.quantity) t.parts.erase(t.parts.begin());
+        }
+        next_step(Step::SEND);
+    } else if (t.left > 0 && bags.size() < 2) {
+        t.known.clear();
+        t.slot = CARRY_SLOTS[0];
+        for (const Bag& bag : bags) {
+            t.known.insert(bag.id);
+            if (bag.slot == CARRY_SLOTS[0]) t.slot = CARRY_SLOTS[1];
+        }
+        t.kinds = {ITEM_PLAIN_BAG};
+        next_step(add_bag(t.inv, t.holder, t.from.item, t.slot) ? Step::BAG : Step::MOVED);
+    } else {
+        next_step(Step::MOVED);
+    }
+}
+
+void update_taking(double dt) {
+    if (!g->has_taking) return;
+    Taking& t = g->taking;
+    t.time += dt;
+    if (g->fault || current_inventory() != t.inv) {
+        ++spawn.ticket;
+        taking_over();
+        return;
+    }
+    if (t.storing) {
+        store_step();
+        return;
+    }
+    switch (t.step) {
+    case Step::NEXT:
+        take_next();
+        return;
+    case Step::BAG:
+        for (const Bag& bag : carried_bags(t.inv)) {
+            if (t.known.count(bag.id)) continue;
+            log("take: new bag %s after %.2f s", hex(bag.id).c_str(), t.time);
+            t.fresh.push_back(bag);
+            next_step(Step::NEXT);
+            return;
+        }
+        if (t.time <= 3) return;
+        if (!t.kinds.empty() && add_bag(t.inv, t.holder, take_first(t.kinds), t.slot)) {
+            t.time = 0;
+        } else {
+            log("take: no bag came");
+            next_step(Step::MOVED);
+        }
+        return;
+    case Step::SEND: {  // one at a time
+        if (t.time <= 0.15 && !sent_done()) return;
+        t.time = 0;
+        if (t.sending.empty()) {
+            next_step(Step::SETTLE);
+            return;
+        }
+        const Shift part = take_first(t.sending);
+        if (send(t.inv, part)) {
+            t.sent = true;
+        } else {
+            t.left += part.n;
+            for (const Shift& rest : t.sending) t.left += rest.n;
+            next_step(Step::MOVED);
+        }
+        return;
+    }
+    case Step::SETTLE:
+        if (t.time > 0.6 || (t.time > 0.05 && sent_done())) next_step(t.last ? Step::MOVED : Step::NEXT);
+        return;
+    case Step::MOVED: {
+        if (t.time <= 0.6 && (t.time <= 0.05 || !sent_done())) return;
+        describe_carried("moved", carried_bags(t.inv));
+        if (!t.sent) {
+            taking_over(g->t->not_taken);
+            return;
+        }
+        t.show = t.fresh;
+        if (t.fresh.empty() && nothing_on_back()) {  // carried, but nothing to be seen: left from before
+            Bag bag;
+            bag.id = t.to.id, bag.place = t.to.place, bag.item = t.to.item;
+            t.show = {bag};
+        }
+        next_step(Step::SHOW);
+        return;
+    }
+    case Step::BACK:
+        if (t.time <= 0.15 && !sent_done()) return;
+        t.time = 0;
+        if (t.sending.empty()) taking_over(t.stuck ? g->t->bag_hidden : g->t->taken_back);
+        else if (!send(t.inv, take_first(t.sending))) t.stuck = true;
+        return;
+    default:
+        show_bag();
+    }
+}
+
+// ---- The screen of the bags, drawn by screen.h ----------------------------------------------------------------------
+
+// What loot is worth: the most that any buyer pays, which is also what the game's own list of a bag adds up. Only read,
+// from the game's sorted table of the buyers' prices: entries of an item and its prices, each a list of currency and amount.
+constexpr uint64_t PRICES_AT = 0xABB9AA8, PRICES_TABLE = 0x60;
+constexpr uint32_t CASH = 0x7C407083;
+
+double read_price(uint32_t item) {
+    uint64_t at = 0;
+    struct { uint64_t table; uint16_t count; uint8_t rest[6]; } head;
+    if (!reader.base || reader.dead || !read(reader.base + PRICES_AT, &at, 8) || !read(at + PRICES_TABLE, &head, sizeof head)) return 0;
+    for (int low = 0, high = int(head.count) - 1; low <= high;) {
+        const int middle = (low + high) / 2;
+        uint8_t entry[0x28];
+        uint32_t key;
+        if (!read(head.table + uint64_t(middle) * sizeof entry, entry, sizeof entry)) return 0;
+        memcpy(&key, entry, 4);
+        if (key != item) {
+            if (key < item) low = middle + 1;
+            else high = middle - 1;
+            continue;
+        }
+        uint64_t list;
+        uint16_t count;
+        uint32_t most = 0;
+        memcpy(&list, entry + 0x18, 8), memcpy(&count, entry + 0x20, 2);
+        for (int i = 0; i < std::min<int>(count, 32); ++i) {
+            uint8_t price[0x30];
+            uint64_t costs;
+            uint16_t many;
+            uint32_t cost[2];
+            if (!read(list + uint64_t(i) * sizeof price, price, sizeof price)) break;
+            memcpy(&costs, price + 0x10, 8), memcpy(&many, price + 0x18, 2);
+            if (many && read(costs, cost, sizeof cost) && cost[0] == CASH) most = std::max(most, cost[1]);
+        }
+        return most < 1000000 ? most : 0;
+    }
+    return 0;
+}
+double price_of(uint32_t item) {
+    const auto known = g->prices.find(item);
+    return known == g->prices.end() ? 0 : known->second;
+}
+void update_prices() {  // one a tick: some twenty small reads
+    for (const Bag& bag : g->snapshot)
+        for (const core::Stack& s : bag.stacks) {
+            if (g->prices.count(s.item)) continue;
+            const double price = g->prices[s.item] = read_price(s.item);
+            log("worth of %s: %.0f", core::name_of(s.item).c_str(), price);
+            return;
+        }
+}
+
+std::string loot_name(uint32_t item) {
+    const core::Loot* known = core::loot(item);
+    std::string name = known ? known->name : g->t->other;
+    for (const auto& kind : KINDS)
+        if (kind.item == item) name = kind.name;
+    if (g->t == &PORTUGUESE)
+        for (const auto& pair : NAMES_PORTUGUESE)
+            if (name == pair[0]) return pair[1];
+    return name;
+}
+
+// Several records of the same loot are one row. The most valuable first, as in the game's own list; the bags keep their
+// places, and so their numbers, until the screen is opened again.
+std::vector<screen::Shown> bags_shown() {
+    std::vector<screen::Shown> list;
+    for (const Bag& bag : g->snapshot) {
+        if (bag.place != g->screen_place) continue;
+        screen::Shown b;
+        b.bag = bag;
+        for (const core::Stack& s : bag.stacks) {
+            auto row = std::find_if(b.rows.begin(), b.rows.end(), [&](const screen::Row& r) { return r.item == s.item; });
+            if (row == b.rows.end()) row = b.rows.emplace(b.rows.end()), row->item = s.item;
+            row->quantity += s.quantity;
+            row->parts.push_back(s);
+        }
+        for (screen::Row& r : b.rows) r.worth = price_of(r.item) * double(r.quantity), b.worth += r.worth;
+        std::stable_sort(b.rows.begin(), b.rows.end(), [](const screen::Row& x, const screen::Row& y) { return x.worth > y.worth; });
+        list.push_back(std::move(b));
+    }
+    std::stable_sort(list.begin(), list.end(), [](const screen::Shown& x, const screen::Shown& y) { return x.worth > y.worth; });
+    const auto number = [](const screen::Shown& b) {
+        const auto at = g->numbers.find(b.bag.id);
+        return at == g->numbers.end() ? size_t(1000000) : at->second;
+    };
+    std::stable_sort(list.begin(), list.end(), [&](const screen::Shown& x, const screen::Shown& y) { return number(x) < number(y); });
+    for (const screen::Shown& b : list) g->numbers.try_emplace(b.bag.id, g->numbers.size());
+    return list;
+}
+
+screen::Room take_room(const screen::Row& loot) {
+    screen::Room room;
+    const int inv = current_inventory();
+    const double size = core::size_of(loot.item);
+    if (!inv || size <= 0) return room;
+    const std::vector<Bag> bags = carried_bags(inv);
+    for (const Bag& bag : bags) room.carried += room_in(core::fill_of(bag), size);
+    room.one = room_in(0, size);
+    room.both = bags.size() >= 2;
+    room.most = room.carried + std::max(2 - int(bags.size()), 0) * room.one;
+    return room;
+}
+
+bool has_space() {
+    const int inv = current_inventory();
+    Record trunk;
+    if (!inv || !read_record(inv, g->screen_place, trunk)) return false;
+    const std::vector<Record> inside = children(inv, g->screen_place);
+    if (free_space(trunk, inside)) return true;
+    for (const Bag& bag : own_bags(inv))
+        if (!into_bags(inv, inside, bag, true).empty()) return true;
+    return false;
+}
+
+void quiet_control(Native native, uint32_t control) {
+    if (native == SET_INPUT_EXCLUSIVE) vh::invoke<void>(native, 0, control);
+    else vh::invoke<void>(native, 0, control, 0);
+}
+
+// The HUD and the game's own prompts would show through the screen. Only what was hidden here is shown again.
+// While a reason to disable the controls is set, "Open" on the trunk is not offered.
+void hide_hud(bool hidden) {
+    if (hidden) {
+        for (uint32_t control : HUD_CONTROLS) quiet_control(DISABLE_CONTROL_ACTION, control);
+        vh::invoke<void>(SET_HUD_ENABLED, 0);
+        vh::invoke<void>(SET_SHOW_MINIMAP_OVERRIDE, 0);
+    }
+    if (hidden == g->hud_hidden) return;
+    g->hud_hidden = hidden;
+    if (!hidden) {
+        vh::invoke<void>(SET_HUD_ENABLED, 1);
+        vh::invoke<void>(SET_SHOW_MINIMAP_OVERRIDE, 1);
+    }
+    vh::invoke<void>(hidden ? CONTROLS_OFF : CONTROLS_ON, joaat("smart_trunk"));
+    log("HUD %s", hidden ? "hidden" : "shown again");
+}
+
+void close_screen() {
+    if (!g->screen.is_open) return;
+    g->screen.close();
+    g->moving = Moving();
+    g->api->hud_set_visible(g->api->context, g->hud, 0);
+    log("screen closed");
+}
+
+// The bags are managed on the screen, and only there. The automatic leaves nothing to manage.
+bool manages() { return g->options.browse && !g->options.automatic && g->screen_ok; }
+bool can_browse(const Guid& place) { return manages() && !g->fault && g->trunks.count(place); }  // also an empty one: bags can be stored there
+
+void wait_for_it() {  // the work goes on behind the screen, then the bags are read again
+    g->moving = Moving();
+    g->moving.on = g->moving.wait = true;
+    g->moving.time = 1;
+}
+
+void show_screen(const Guid& place) {
+    g->screen_place = place;
+    g->screen_seen = g->snapshots;
+    g->numbers.clear();
+    g->moving = Moving();
+    screen::Host h;
+    h.bags = bags_shown;
+    h.name = loot_name;
+    h.price = price_of;
+    h.can_tidy = [] { return untidy(g->screen_place); };
+    h.has_space = has_space;
+    h.carried = [] {
+        int all = 0;
+        const int own = int(own_bags(current_inventory(), &all).size());
+        return std::make_pair(own, all);
+    };
+    h.take_room = take_room;
+    h.tidy = [] { tidy(g->screen_place, true), wait_for_it(); };
+    h.store = [] { store(g->screen_place), wait_for_it(); };
+    h.take_bag = [](const screen::Shown& b) { take(b.bag.stacks, b.bag, INT64_MAX, true), wait_for_it(); };
+    h.take = [](const screen::Row& loot, const screen::Shown& from, int64_t n) { take(loot.parts, from.bag, n, false), wait_for_it(); };
+    h.move = [](const screen::Row& loot, const screen::Shown& from, const screen::Shown& to, int64_t n) {
+        Moving m;
+        m.on = true, m.inv = current_inventory();
+        for (const core::Stack& s : loot.parts) {
+            const int64_t some = std::min(s.quantity, n);
+            if (some > 0) m.parts.push_back(shift_of(s, from.bag.id, target_of(to.bag), some));
+            n -= some;
+        }
+        g->moving = std::move(m);
+    };
+    KeroPadStateV1 pad = {};
+    pad.size = sizeof pad;
+    g->screen.input.pad_used = g->api->pad_state(g->api->context, &pad) == KEROSENE_OK && pad.in_use;
+    g->screen.open(g->api, g->t, std::move(h));
+    g->mouse_known = g->mouse_moves = false;
+    g->api->hud_set_visible(g->api->context, g->hud, 1);
+    g->api->hud_redraw(g->api->context, g->hud);
+}
+
+void KEROSENE_CALL on_draw(void*, const KeroHudFrameV1* frame) {
+    if (g) g->screen.draw(frame);
+}
+
+void update_moving(double dt) {
+    Moving& m = g->moving;
+    if (m.wait) {  // tidying, taking or storing goes on
+        m.wait = g->has_taking || working();
+        return;
+    }
+    m.time += dt;
+    if (!m.parts.empty()) {  // one at a time
+        if (m.sent && m.time <= 0.15 && !sent_done()) return;
+        m.time = 0, m.sent = true;
+        if (!m.inv || !send(m.inv, take_first(m.parts))) {
+            m.parts.clear();
+            say(g->t->stopped);
+        }
+    } else if (!m.read) {
+        if (m.time <= 0.6 && (m.time <= 0.05 || !sent_done())) return;
+        g->has_job = false;
+        m.read = true, m.seen = g->snapshots;
+        start(Mode::WATCH);
+    } else if (g->snapshots != m.seen || m.time > 6) {
+        m = Moving();
+        g->screen.busy = false;
+        g->screen_seen = g->snapshots;
+        g->screen.refresh();
+    }
+}
+
+// The pointer: ViceHook gives it, also while the launcher holds the mouse for looking around. Where it does not, what the
+// mouse has turned the camera moves it, see keep_camera().
+void update_pointer(bool& left, bool& right, int& wheel) {
+    blockGameInput(VH_BLOCK_MOUSE_POINTER);
+    VhMouse m = {};
+    m.size = sizeof m;
+    if (!getMouseState(&m)) return;
+    left = (m.buttons & 1) != 0, right = (m.buttons & 2) != 0;
+    if (g->mouse_known) {
+        wheel = (m.wheel - g->wheel) / 120;
+        if (std::fabs(m.x - g->mouse_x) > 0.0002f || std::fabs(m.y - g->mouse_y) > 0.0002f) {
+            if (!g->mouse_moves) log("pointer: the mouse at %.2f %.2f", m.x, m.y);
+            g->mouse_moves = true;
+            g->screen.point_at(m.x * g->screen.wide(), m.y * screen::HEIGHT);
+            g->mouse_x = m.x, g->mouse_y = m.y;
+        }
+        g->wheel += wheel * 120;
+        return;
+    }
+    g->mouse_known = true, g->mouse_x = m.x, g->mouse_y = m.y, g->wheel = m.wheel;
+}
+
+void update_screen(double dt) {
+    if (manages() && !g->fault) update_prices();
+    const bool menu = (g->api->get_state(g->api->context) & KEROSENE_STATE_MENU_OPEN) != 0;
+    if (g->screen.is_open) {
+        if (g->fault || !g->at_trunk || !manages() || menu) {
+            close_screen();
+        } else if (g->screen.waited > 1.5 && !g->screen.drawn) {  // turned off by the player, or hidden for a recording
+            log("screen: it is never drawn");
+            close_screen();
+            say(g->t->screen_failed);
+        } else {
+            if (g->moving.on) {
+                update_moving(dt);
+            } else if (g->screen_seen != g->snapshots) {
+                g->screen_seen = g->snapshots;
+                g->screen.refresh();
+            }
+            bool left = false, right = false;
+            int wheel = 0;
+            update_pointer(left, right, wheel);
+            if (!g->screen.update(dt, left, right, wheel)) close_screen();
+        }
+    }
+    hide_hud(g->screen.is_open);
+}
+
+// With the bags in our screen, X opens it in place of the game's own list. The game does not get the X then. Only at a
+// trunk whose bags can be shown: anywhere else X is the game's.
+void update_x() {
+    if (!g->options.browse || !g->screen_ok) return;  // also with the automatic: it lets go of the X
+    KeroPadStateV1 pad = {};
+    pad.size = sizeof pad;
+    const bool down = g->api->pad_state(g->api->context, &pad) == KEROSENE_OK && ((pad.buttons | pad.pressed) & BUTTON_X) != 0;
+    bool pressed = down && !g->x_was;
+    g->x_was = down;
+    const bool ours = g->has_x && g->at_trunk && !g->has_taking && !g->screen.is_open && can_browse(g->x_place) && g->menu_closed_for >= AFTER_MENU;
+    if (ours != g->x_ours) log("X at the trunk: %s", ours ? "ours" : "the game's");
+    g->x_ours = ours;
+    if (!ours) return;
+    pressed = pressed || (!down && yes(IS_CONTROL_JUST_PRESSED, 0, LIST_CONTROL));  // the same control on the keyboard
+    // "Disabled" is not enough, the game's list reads it all the same. Exclusive to scripts it does not; asked for every tick.
+    quiet_control(SET_INPUT_EXCLUSIVE, LIST_CONTROL);
+    holdGamePad(own_module, ADDON_NAME, BUTTON_X);
+    if (!pressed) return;
+    log("X opens the screen");
+    const Guid place = g->x_place;
+    hide_prompt();
+    show_screen(place);
+}
+
+// Nothing reaches the game while the screen is open, and not the press that closed it either: until everything is let go.
+void keep_controls(double dt) {
+    if (g->screen.is_open) {
+        g->keep_left = 0.3, g->keep_for = 0;
+    } else if (g->keep_left > 0) {
+        g->screen.input.poll(g->api, dt);
+        g->keep_for += dt;
+        if (!g->screen.input.any_held || g->keep_for > 3) g->keep_left -= dt;
+    }
+    if (g->keep_left <= 0) return;
+    g->api->input_capture(g->api->context, KEROSENE_CAPTURE_KEYBOARD | KEROSENE_CAPTURE_PAD | KEROSENE_CAPTURE_MOUSE);
+    quiet_control(SET_INPUT_EXCLUSIVE, LIST_CONTROL);
+    for (uint32_t control : PAUSE_CONTROLS) {  // Esc leaves the screen, so it must not open the pause menu
+        vh::invoke<void>(SET_INPUT_EXCLUSIVE, 0, control);
+        vh::invoke<void>(DISABLE_CONTROL_ACTION, 0, control, 1);
+        vh::invoke<void>(DISABLE_CONTROL_ACTION, 2, control, 1);
+    }
+}
+
+// What is seen behind the screen is a camera of our own that does not move: the mouse turns the game's own directly, and
+// it would tremble when it is put back every tick.
+void still_camera(bool on) {
+    if (on && !g->still) {
+        g->still = -1;  // one try each time the screen is opened
+        const Vector3 at = vh::invoke<Vector3>(GET_GAMEPLAY_CAM_COORD), turn = vh::invoke<Vector3>(GET_GAMEPLAY_CAM_ROT, 2);  // radians
+        const float fov = vh::invoke<float>(GET_GAMEPLAY_CAM_FOV);
+        const int cam = fov >= 10 && fov <= 130 ? vh::invoke<int>(CREATE_CAMERA_WITH_PARAMS, joaat("DEFAULT_SCRIPTED_CAMERA"), at, turn, fov, 1, 2) : 0;
+        log("camera: %s", cam > 0 ? "still" : "no still one");
+        if (cam <= 0) return;
+        g->still = cam;
+        vh::invoke<void>(SET_CAM_ACTIVE, cam, 1);
+        vh::invoke<void>(RENDER_SCRIPT_CAMS, 1, 0, 0, 1, 0, 0);
+    } else if (!on) {
+        if (g->still > 0) {
+            vh::invoke<void>(RENDER_SCRIPT_CAMS, 0, 0, 0, 1, 0, 0);
+            vh::invoke<void>(SET_CAM_ACTIVE, g->still, 0);
+            vh::invoke<void>(DESTROY_CAM, g->still, 0);
+            log("camera: the game's again");
+        }
+        g->still = 0;
+    }
+}
+
+void keep_camera() {
+    if (!g->screen.is_open) {
+        g->has_angle = false;
+        still_camera(false);
+        return;
+    }
+    still_camera(true);
+    for (uint32_t control : LOOK_CONTROLS) {
+        quiet_control(SET_INPUT_EXCLUSIVE, control);
+        quiet_control(DISABLE_CONTROL_ACTION, control);
+    }
+    const float heading = vh::invoke<float>(GET_CAM_RELATIVE_HEADING), pitch = vh::invoke<float>(GET_CAM_RELATIVE_PITCH);
+    if (!std::isfinite(heading) || !std::isfinite(pitch)) return;
+    if (!g->has_angle) {
+        g->has_angle = true, g->heading = heading, g->pitch = pitch;
+        return;
+    }
+    const float turned = std::remainder(heading - g->heading, 6.2831853f), raised = pitch - g->pitch;
+    if (std::fabs(turned) < 0.0002f && std::fabs(raised) < 0.0002f) return;
+    vh::invoke<void>(SET_CAM_RELATIVE_HEADING_AND_PITCH, g->heading, g->pitch, 1.f);
+    if (!g->mouse_moves) g->screen.point_by(-turned * POINTER_SPEED, -raised * POINTER_SPEED);
+}
+
 void update_prompt(double dt) {
     if (!g->prompt_ok || g->fault || reader.dead) return;
     const bool menu = (g->api->get_state(g->api->context) & KEROSENE_STATE_MENU_OPEN) != 0;
@@ -864,10 +2050,12 @@ void update_prompt(double dt) {
             g->prompt = 0;
         } else if (pressed && g->prompt_bright && g->menu_closed_for >= AFTER_MENU) {
             const Guid place = g->prompt_place;
-            darken();
-            if (!working()) {
-                g->has_job = false;
-                if (start(Mode::AUTO, false, {place})) gesture_start();
+            if (can_browse(place)) {
+                hide_prompt();
+                show_screen(place);
+            } else {
+                darken();
+                tidy(place, false);
             }
             return;
         }
@@ -900,7 +2088,19 @@ void update_prompt(double dt) {
         hide_prompt();
         return;
     }
+    if (g->screen.is_open || g->has_taking) {
+        reason(g->has_taking ? "loot is being taken" : "the screen is open");
+        hide_prompt();
+        return;
+    }
+    if (g->options.automatic) {
+        reason("the automatic is on");
+        hide_prompt();
+        g->has_x = false;
+        return;
+    }
     if (working()) {
+        g->has_x = false;
         darken();
         return;
     }
@@ -915,15 +2115,25 @@ void update_prompt(double dt) {
         hide_prompt();
         return;
     }
-    const bool bright = untidy(place->first);
-    if (bright) {
-        gesture_load();
-    } else if (!g->options.nothing) {
+    const bool browse = can_browse(place->first);
+    if (browse) {
+        const bool open = vh::invoke<float>(GET_VEHICLE_DOOR_ANGLE_RATIO, g->car, 5) >= LID_OPEN;
+        if (open || !g->options.closed) {
+            reason(open ? "trunk open, X shows the bags" : "trunk closed");
+            hide_prompt();
+            g->has_x = open;
+            g->x_place = place->first;
+            return;
+        }
+    }
+    const bool can_tidy = untidy(place->first), bright = browse || can_tidy;
+    if (can_tidy) gesture_load();
+    if (!bright && !g->options.nothing) {
         reason("nothing to tidy, not shown");
         hide_prompt();
         return;
     }
-    const char* label = bright ? g->t->prompt : g->t->prompt_nothing;
+    const char* label = browse ? g->t->browse_prompt : bright ? g->t->prompt : g->t->prompt_nothing;
     if (g->prompt && g->prompt_place == place->first && g->prompt_text == label) {
         set_bright(bright);
         return;
@@ -952,16 +2162,16 @@ void update_prompt(double dt) {
 // ---- Options --------------------------------------------------------------------------------------------------------
 // Kept in a file of our own: Kerosene keeps values by the label of their row, and ours depend on the game's language.
 
-FILE* options_file(const wchar_t* mode) {
+FILE* data_file(const char* file, const wchar_t* mode) {
     char folder[1024];
     wchar_t path[1100];
     if (g->api->get_data_dir(g->api->context, folder, sizeof folder) != KEROSENE_OK) return nullptr;
-    const std::string name = std::string(folder) + "options.txt";
+    const std::string name = std::string(folder) + file;
     return MultiByteToWideChar(CP_UTF8, 0, name.c_str(), -1, path, 1100) ? _wfopen(path, mode) : nullptr;
 }
 
 void load_options() {
-    FILE* f = options_file(L"rb");
+    FILE* f = data_file("options.txt", L"rb");
     if (!f) return;
     char line[64], key[32];
     int value;
@@ -973,13 +2183,24 @@ void load_options() {
 }
 
 void save_options() {
-    FILE* f = options_file(L"wb");
+    FILE* f = data_file("options.txt", L"wb");
     if (!f) {
         log("options could not be saved");
         return;
     }
     for (const OptionRow& row : ROWS) fprintf(f, "%s=%d\n", row.key, int(g->options.*row.value));
     fclose(f);
+}
+
+// The menu only shows what matters now
+void show_rows() {
+    const bool automatic = g->options.automatic, screen = manages();
+    for (size_t i = 0; i < std::size(ROWS); ++i) {
+        const auto value = ROWS[i].value;
+        const bool hidden = value == &Options::browse ? automatic : value == &Options::closed ? !screen
+            : value == &Options::nothing || value == &Options::movement ? automatic || screen : false;
+        if (g->rows[i]) g->api->item_set_visible(g->api->context, g->rows[i], !hidden);
+    }
 }
 
 void set_auto(bool on) {
@@ -990,6 +2211,7 @@ void set_auto(bool on) {
     g->api->item_set_toggle(g->api->context, g->auto_row, on);
     save_options();
     log("automatic %s", on ? "on" : "off");
+    show_rows();
 }
 
 void KEROSENE_CALL on_option(void* user, int32_t value) {
@@ -1004,6 +2226,8 @@ void KEROSENE_CALL on_option(void* user, int32_t value) {
     g->untidy.clear();
     save_options();
     log("option %s %s", row.key, value ? "on" : "off");
+    if (row.value == &Options::mix) g->tidy_trunks = g->options.automatic;  // what is in one bag now may not be any more, or the other way round
+    show_rows();
 }
 
 // Hold RB and tap D-pad down twice. A short tap down only shows the objective and the map.
@@ -1034,6 +2258,11 @@ void run(double dt) {
         }
     }
     if (!g->fault) read_cards(dt);
+    update_screen(dt);
+    update_taking(dt);
+    update_x();
+    keep_controls(dt);
+    keep_camera();
     update_prompt(dt);
     gesture_update(dt);
     if (g->fault) return;
@@ -1041,7 +2270,7 @@ void run(double dt) {
         step();
     } else if (g->has_work) {
         work_off(dt);
-    } else if (g->tidy_trunks) {
+    } else if (g->tidy_trunks && !g->has_taking && !g->screen.is_open) {
         g->tidy_trunks = false;
         start(Mode::AUTO, true);
     } else if (g->options.automatic || g->at_trunk) {
@@ -1056,6 +2285,9 @@ void run(double dt) {
 void clean_up() {
     if (!g) return;
     hide_prompt();
+    close_screen();
+    hide_hud(false);
+    still_camera(false);
     gesture_stop();
     if (g->gesture_ok) vh::invoke<void>(REMOVE_ANIM_DICT, joaat(GESTURE_DICT));
 }
@@ -1107,6 +2339,7 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
     static Mod mod;
     mod = Mod();
     reader = Reader();
+    core::told.clear();
     g = &mod;
     g->api = api;
     void* c = api->context;
@@ -1119,11 +2352,26 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
     for (Native native : NEEDED_FOR_GESTURE) g->gesture_ok = g->gesture_ok && nativeExists(native);
     g->t = language();
     load_options();
+    for (Native native : NEEDED_FOR_SCREEN)
+        if (!nativeExists(native)) {
+            g->screen_ok = false;
+            log("no screen of the bags, native %016llX is missing", (unsigned long long)native);
+        }
+    KeroHudDescV1 hud = {};
+    hud.size = sizeof hud;
+    hud.id = "bags", hud.name = ADDON_NAME, hud.description = g->t->browse_desc;
+    hud.scale = 1, hud.flags = KEROSENE_HUD_FULLSCREEN | KEROSENE_HUD_HIDE_IN_MENU;
+    hud.draw = on_draw;
+    g->hud = api->hud_create(c, &hud);
+    if (g->hud) api->hud_set_visible(c, g->hud, 0);
+    else g->screen_ok = false, log("no screen of the bags, Kerosene gave no place to draw");
     const KeroMenu page = api->menu_create(c, ADDON_NAME);
     for (const OptionRow& row : ROWS) {
         const KeroItem item = api->add_toggle(c, page, g->t->*row.label, g->t->*row.description, g->options.*row.value, on_option, const_cast<OptionRow*>(&row));
         if (row.value == &Options::automatic) g->auto_row = item;
+        g->rows[&row - ROWS] = item;
     }
+    show_rows();
     api->register_tick(c, on_tick, nullptr);
     api->subscribe(c, KEROSENE_EVENT_EFFECTS_OFF, on_everything_off, nullptr);
     log(ADDON_VERSION " loaded");
@@ -1137,6 +2385,9 @@ KEROSENE_EXPORT void KEROSENE_CALL kerosene_addon_shutdown(void) {
 }
 
 BOOL WINAPI DllMain(HINSTANCE module, DWORD why, LPVOID) {
-    if (why == DLL_PROCESS_ATTACH) unloadHandlerRegister(module, on_unload);
+    if (why == DLL_PROCESS_ATTACH) {
+        own_module = module;
+        unloadHandlerRegister(module, on_unload);
+    }
     return TRUE;
 }

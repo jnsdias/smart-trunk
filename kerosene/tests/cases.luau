@@ -30,5 +30,10 @@ for case = 1, 6000 do
     for _, m in ipairs(p.moves) do
         table.insert(line, string.format("%d %d %d %d", at[m.from], table.find(m.from.stacks, m.loot) - 1, at[m.to], m.n))
     end
+    local same = Core.regroup(bags, "A", apart)
+    table.insert(line, #same)
+    for _, m in ipairs(same) do
+        table.insert(line, string.format("%d %d %d %d", at[m.from], table.find(m.from.stacks, m.loot) - 1, at[m.to], m.n))
+    end
     print(table.concat(line, " "))
 end

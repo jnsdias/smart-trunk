@@ -12,7 +12,8 @@ local EPS = 0.000001
 local MAX_PERMUTED = 4 -- up to this many bags, every order is tried
 
 -- Share of a bag that one unit takes. The game does not refuse too much loot, so this has to be counted here.
--- Measured by NaveeleaL (Merge Da Bags). Loot that is not listed is never moved.
+-- Measured by NaveeleaL (Merge Da Bags). The mod asks the game and puts its answer in here, so these only count when it
+-- does not tell. Loot of unknown size is never moved.
 Core.SIZE = {
     [0x8F9D8CFA] = 0.08, -- Pills
     [0xBEFB879F] = 0.08, -- Weed
@@ -29,13 +30,22 @@ Core.SIZE = {
     [0x38AA25DF] = 0.05, -- Marked Bills #3
     [0x4D394EFD] = 0.05, -- Marked Bills #4
     [0xFAEF2A6A] = 0.05, -- Marked Bills #5
-    [0x2344AD8C] = 0.05, -- Purple Dank
+    [0x2344AD8C] = 0.05, -- Purple Drank
     -- Not measured. The biggest size seen so far, so that a bag gets too empty rather than too full:
     [0xD298FD10] = 0.125, -- Skimmed Brick of Cocaine
     [0xF7E34C21] = 0.125, -- Molly
     [0x849EFA14] = 0.125, -- Shrooms
     [0x1447376B] = 0.125, -- Acid
     [0xB86E6A13] = 0.125, -- Anabolics
+}
+
+-- How the game counts: loot carries one of these tags, and a bag holds 100000. Found by NaveeleaL (Merge Da Bags 1.0.5).
+Core.BAG_UNITS = 100000
+Core.SIZE_TAGS = {
+    { 0x58229D71, 100 }, { 0xC4836E43, 130 }, { 0xA26A31FF, 200 }, { 0x3ECCEAC2, 400 }, { 0x8D2B51EB, 1000 },
+    { 0x3F31C960, 1900 }, { 0xA2497C27, 2000 }, { 0x341B1FCC, 3000 }, { 0x57ADE6F1, 5000 }, { 0x645834EA, 6250 },
+    { 0xE8B60903, 8000 }, { 0x244693E3, 8500 }, { 0x3EB51C2C, 8333 }, { 0x907E0278, 10000 }, { 0x69C14280, 12500 },
+    { 0x1CCC1B16, 15000 }, { 0x598C1565, 20000 }, { 0xC53769A2, 30000 }, { 0xC656D24C, 100000 },
 }
 
 Core.NAMES = {
@@ -45,12 +55,14 @@ Core.NAMES = {
     [0x4D394EFD] = "Marked Bills #4", [0xFAEF2A6A] = "Marked Bills #5", [0x661B9048] = "Cash Stacks",
     [0xE60D02F5] = "Cocaine", [0xC4068DE5] = "Half Brick Cocaine", [0xD298FD10] = "Skimmed Brick of Cocaine",
     [0xBEFB879F] = "Weed", [0x8F9D8CFA] = "Pills", [0xED5FEE9F] = "Ecstasy", [0xF7E34C21] = "Molly",
-    [0x446B2FFD] = "Crystal", [0x2344AD8C] = "Purple Dank", [0x849EFA14] = "Shrooms", [0x1447376B] = "Acid",
-    [0xB86E6A13] = "Anabolics",
+    [0x446B2FFD] = "Crystal", [0x2344AD8C] = "Purple Drank", [0x849EFA14] = "Shrooms", [0x1447376B] = "Acid",
+    [0xB86E6A13] = "Anabolics", [0xB09043FB] = "Cannabis Vape Oil", [0xC79E8AFA] = "Necklace",
+    [0xCD1039BD] = "Cash", [0x700874C8] = "Cash Cassette",
 }
 
 -- Kinds of loot that are kept apart if that costs no bag. Everything not listed here counts as narcotics.
-local KIND = { [0xB705AF17] = "jewelry", [0xB6FB86ED] = "jewelry", [0x661B9048] = "money" }
+local KIND = { [0xB705AF17] = "jewelry", [0xB6FB86ED] = "jewelry", [0x661B9048] = "money",
+    [0xC79E8AFA] = "jewelry", [0xCD1039BD] = "money", [0x700874C8] = "money" }
 for item, name in pairs(Core.NAMES) do
     if string.find(name, "Jewelry", 1, true) then
         KIND[item] = "jewelry"
@@ -308,6 +320,208 @@ function Core.plan(bags, places, apart)
         end
     end
     return out
+end
+
+-- ---------------------------------------------------------------------------------------------------------------------
+-- Putting the same loot together, once no bag can be freed any more
+-- ---------------------------------------------------------------------------------------------------------------------
+
+local MAX_ITEMS = 8 -- kinds of loot in two bags together, up to which every way to share them out is tried
+
+-- In how many bags each loot is, all together; how many kinds are mixed; how much of it is in one place
+local function score_of(state)
+    local spread, mixed, close = 0, 0, 0
+    for _, b in ipairs(state) do
+        local kinds, n = {}, 0
+        for item, q in pairs(b) do
+            spread += 1
+            close += (q * Core.SIZE[item]) ^ 2
+            local kind = Core.kind(item)
+            if not kinds[kind] then
+                kinds[kind] = true
+                n += 1
+            end
+        end
+        mixed += math.max(n - 1, 0)
+    end
+    return spread, mixed, close
+end
+
+local function less(a, b) -- { spread, mixed, close, moved }
+    if a[1] ~= b[1] then
+        return a[1] < b[1]
+    elseif a[2] ~= b[2] then
+        return a[2] < b[2]
+    elseif math.abs(a[3] - b[3]) > EPS then
+        return a[3] > b[3]
+    end
+    return a[4] < b[4] - EPS
+end
+
+-- The best way to share the loot of two bags out again: whole kinds of loot to either one, at most one kind to both.
+-- `allowed` = for each bag the kinds it may hold, or nil
+local function share_out(a, b, allowed_a, allowed_b)
+    local items, total, shared = {}, {}, false
+    for item, q in pairs(a) do
+        table.insert(items, item)
+        total[item] = q
+        shared = shared or b[item] ~= nil
+    end
+    for item, q in pairs(b) do
+        if not total[item] then
+            table.insert(items, item)
+        end
+        total[item] = (total[item] or 0) + q
+    end
+    if not shared or #items > MAX_ITEMS then
+        return nil
+    end
+    table.sort(items) -- pairs() has no order, the plan must not depend on it
+    local spread, mixed, close = score_of({ a, b })
+    local best, best_a, best_b = { spread, mixed, close, 0 }, nil, nil
+    local function try(in_a, in_b)
+        if next(in_a) == nil or next(in_b) == nil then
+            return
+        end
+        local s, m, c = score_of({ in_a, in_b })
+        local moved = 0
+        for _, item in ipairs(items) do
+            moved += math.abs((in_a[item] or 0) - (a[item] or 0)) * Core.SIZE[item]
+        end
+        local score = { s, m, c, moved }
+        if less(score, best) then
+            best, best_a, best_b = score, in_a, in_b
+        end
+    end
+    for set = 0, 2 ^ #items - 1 do
+        local in_a, in_b, fill_a, fill_b, fits = {}, {}, 0, 0, true
+        for i, item in ipairs(items) do
+            local size = total[item] * Core.SIZE[item]
+            if bit32.btest(set, bit32.lshift(1, i - 1)) then
+                in_a[item] = total[item]
+                fill_a += size
+                fits = fits and not (allowed_a and not allowed_a[Core.kind(item)])
+            else
+                in_b[item] = total[item]
+                fill_b += size
+                fits = fits and not (allowed_b and not allowed_b[Core.kind(item)])
+            end
+        end
+        if fits and fill_a <= 1 + EPS then
+            if fill_b <= 1 + EPS then
+                try(in_a, in_b)
+            elseif spread > #items then
+                for _, item in ipairs(items) do -- one of them fills up the first bag
+                    local size, q = Core.SIZE[item], in_b[item] or 0
+                    local n = math.min(q - 1, math.floor((1 - fill_a) / size + EPS))
+                    if n > 0 and fill_b - n * size <= 1 + EPS and not (allowed_a and not allowed_a[Core.kind(item)]) then
+                        local more, rest = table.clone(in_a), table.clone(in_b)
+                        more[item], rest[item] = n, q - n
+                        try(more, rest)
+                    end
+                end
+            end
+        end
+    end
+    return best_a, best_b
+end
+
+-- From what is in the bags to what shall be in them. Each piece is moved once, straight to its new bag; no bag gets too full
+-- or empty on the way (the game removes empty ones). nil if there is no such order.
+local function way_to(bags, start, target)
+    local now, fill, units, left = {}, {}, {}, {}
+    for i, bag in ipairs(bags) do
+        now[i], fill[i], units[i], left[i] = table.clone(start[i]), Core.fill(bag), 0, {}
+        for s, loot in ipairs(bag.stacks) do
+            units[i] += loot.quantity
+            left[i][s] = loot.quantity
+        end
+    end
+    local moves = {}
+    while true do
+        local best, open = nil, false
+        for from, bag in ipairs(bags) do
+            for s, loot in ipairs(bag.stacks) do
+                local item, size = loot.item, Core.SIZE[loot.item]
+                local over = math.min((now[from][item] or 0) - (target[from][item] or 0), left[from][s])
+                if over > 0 then
+                    open = true
+                    for to in ipairs(bags) do
+                        local need = to ~= from and (target[to][item] or 0) - (now[to][item] or 0) or 0
+                        local want = math.min(over, need)
+                        local n = math.min(want, math.floor((1 - fill[to]) / size + EPS), units[from] - 1)
+                        if n > 0 then
+                            local worth = (n == want and 10 or 0) + n * size -- complete ones first: fewer transfers
+                            if not best or worth > best.worth + EPS then
+                                best = { worth = worth, from = from, to = to, s = s, n = n, loot = loot, size = size }
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        if not open then
+            return moves
+        elseif not best then
+            return nil
+        end
+        local from, to, n, item = best.from, best.to, best.n, best.loot.item
+        table.insert(moves, { loot = best.loot, n = n, from = bags[from], to = bags[to] })
+        left[from][best.s] -= n
+        now[from][item] -= n
+        now[to][item] = (now[to][item] or 0) + n
+        fill[from] -= n * best.size
+        fill[to] += n * best.size
+        units[from] -= n
+        units[to] += n
+    end
+end
+
+-- Moves that leave the loot of one place in fewer different bags, or none. Bags with loot of unknown size are left alone.
+function Core.regroup(bags, place, apart)
+    local group, state, allowed = {}, {}, {}
+    for _, bag in ipairs(bags) do
+        if bag.place == place and #bag.stacks > 0 and Core.fill(bag) then
+            local inside, kinds = {}, {}
+            for _, loot in ipairs(bag.stacks) do
+                inside[loot.item] = (inside[loot.item] or 0) + loot.quantity
+                kinds[Core.kind(loot.item)] = true
+            end
+            table.insert(group, bag)
+            table.insert(state, inside)
+            table.insert(allowed, kinds)
+        end
+    end
+    local start = table.clone(state)
+    local fewest, best = score_of(state), {}
+    local same = {} -- pairs that were looked at and have not changed since
+    for _ = 1, 40 do
+        local changed = false
+        for i = 1, #state - 1 do
+            for j = i + 1, #state do
+                local key = i * 100 + j
+                local seen = same[key]
+                if not seen or seen[1] ~= state[i] or seen[2] ~= state[j] then
+                    local a, b = share_out(state[i], state[j], apart and allowed[i], apart and allowed[j])
+                    if a then
+                        state[i], state[j], changed = a, b, true
+                        local spread = score_of(state)
+                        if spread < fewest then
+                            local moves = way_to(group, start, state)
+                            if moves then
+                                fewest, best = spread, moves
+                            end
+                        end
+                    end
+                    same[key] = { state[i], state[j] }
+                end
+            end
+        end
+        if not changed then
+            break
+        end
+    end
+    return best
 end
 
 -- ---------------------------------------------------------------------------------------------------------------------

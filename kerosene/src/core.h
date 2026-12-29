@@ -33,6 +33,7 @@ struct Bag {
     uint32_t item = 0;
     bool trunk = false;    // in a car
     bool partial = false;  // not everything in it could be read, so its fill is not known
+    uint32_t slot = 0, kids = 0;
     std::vector<Stack> stacks;
 };
 
@@ -44,7 +45,8 @@ struct Move {
 enum Kind { MONEY, NARCOTICS, JEWELRY, OTHER, KINDS };
 
 // size: share of a bag that one unit takes. The game does not refuse too much loot, so this has to be counted here.
-// Measured by NaveeleaL (Merge Da Bags). Loot with size 0 or not listed is never moved.
+// Measured by NaveeleaL (Merge Da Bags). The addon asks the game and puts its answer into `told`, so these only count when
+// it does not tell. Loot with size 0 or not listed is never moved.
 struct Loot {
     uint32_t item;
     double size;
@@ -67,7 +69,7 @@ inline constexpr Loot LOOT[] = {
     {0x38AA25DF, 0.05, MONEY, "Marked Bills #3"},
     {0x4D394EFD, 0.05, MONEY, "Marked Bills #4"},
     {0xFAEF2A6A, 0.05, MONEY, "Marked Bills #5"},
-    {0x2344AD8C, 0.05, NARCOTICS, "Purple Dank"},
+    {0x2344AD8C, 0.05, NARCOTICS, "Purple Drank"},
     // Not measured. The biggest size seen so far, so that a bag gets too empty rather than too full:
     {0xD298FD10, 0.125, NARCOTICS, "Skimmed Brick of Cocaine"},
     {0xF7E34C21, 0.125, NARCOTICS, "Molly"},
@@ -78,13 +80,31 @@ inline constexpr Loot LOOT[] = {
     {0xB705AF17, 0, JEWELRY, "Gems"},
     {0xB6FB86ED, 0, JEWELRY, "Gold"},
     {0x661B9048, 0, MONEY, "Cash Stacks"},
+    {0xB09043FB, 0, NARCOTICS, "Cannabis Vape Oil"},
+    {0xC79E8AFA, 0, JEWELRY, "Necklace"},
+    {0xCD1039BD, 0, MONEY, "Cash"},
+    {0x700874C8, 0, MONEY, "Cash Cassette"},
 };
+// How the game counts: loot carries one of these tags, and a bag holds 100000. Found by NaveeleaL (Merge Da Bags 1.0.5).
+constexpr double BAG_UNITS = 100000;
+inline constexpr uint32_t SIZE_TAGS[][2] = {
+    {0x58229D71, 100}, {0xC4836E43, 130}, {0xA26A31FF, 200}, {0x3ECCEAC2, 400}, {0x8D2B51EB, 1000},
+    {0x3F31C960, 1900}, {0xA2497C27, 2000}, {0x341B1FCC, 3000}, {0x57ADE6F1, 5000}, {0x645834EA, 6250},
+    {0xE8B60903, 8000}, {0x244693E3, 8500}, {0x3EB51C2C, 8333}, {0x907E0278, 10000}, {0x69C14280, 12500},
+    {0x1CCC1B16, 15000}, {0x598C1565, 20000}, {0xC53769A2, 30000}, {0xC656D24C, 100000},
+};
+inline std::map<uint32_t, double> told;  // item -> size, as the game says
 inline const Loot* loot(uint32_t item) {
     for (const Loot& l : LOOT)
         if (l.item == item) return &l;
     return nullptr;
 }
-inline double size_of(uint32_t item) { const Loot* l = loot(item); return l ? l->size : 0; }
+inline double size_of(uint32_t item) {
+    const auto known = told.find(item);
+    if (known != told.end()) return known->second;
+    const Loot* l = loot(item);
+    return l ? l->size : 0;
+}
 inline Kind kind_of(uint32_t item) { const Loot* l = loot(item); return l ? l->kind : OTHER; }
 inline std::string name_of(uint32_t item) {
     if (const Loot* l = loot(item)) return l->name;
@@ -282,6 +302,169 @@ inline Plan plan(const std::vector<Bag>& bags, const std::set<Guid>* places, boo
         out.freed += r.freed;
     }
     return out;
+}
+
+// ---- Putting the same loot together once no bag can be freed any more --------------------------------------
+
+using Inside = std::map<uint32_t, int64_t>;  // item -> units, in one bag
+constexpr size_t MAX_ITEMS = 8;  // kinds of loot in two bags together, up to which every way to share them out is tried
+
+struct Score {  // in how many bags each loot is, all together; how many kinds are mixed; how much of it is in one place
+    int spread = 0, mixed = 0;
+    double close = 0, moved = 0;
+    bool operator<(const Score& o) const {
+        if (spread != o.spread) return spread < o.spread;
+        if (mixed != o.mixed) return mixed < o.mixed;
+        if (std::fabs(close - o.close) > EPS) return close > o.close;
+        return moved < o.moved - EPS;
+    }
+};
+inline Score score_of(const std::vector<Inside>& state) {
+    Score r;
+    for (const Inside& b : state) {
+        std::set<Kind> kinds;
+        for (const auto& [item, n] : b) {
+            ++r.spread;
+            r.close += std::pow(double(n) * size_of(item), 2);
+            kinds.insert(kind_of(item));
+        }
+        r.mixed += std::max(int(kinds.size()) - 1, 0);
+    }
+    return r;
+}
+inline int64_t units_of(const Inside& b, uint32_t item) {
+    const auto at = b.find(item);
+    return at == b.end() ? 0 : at->second;
+}
+
+// The best way to share the loot of two bags out again: whole kinds of loot to either one, at most one kind to both.
+// `allowed` = for each bag the kinds it may hold, or null
+inline bool share_out(Inside& a, Inside& b, const std::set<Kind>* allowed_a, const std::set<Kind>* allowed_b) {
+    Inside total = a;
+    bool shared = false;
+    for (const auto& [item, n] : b) shared = shared || a.count(item), total[item] += n;
+    if (!shared || total.size() > MAX_ITEMS) return false;
+    const std::vector<std::pair<uint32_t, int64_t>> items(total.begin(), total.end());
+    const auto may = [](const std::set<Kind>* allowed, uint32_t item) { return !allowed || allowed->count(kind_of(item)); };
+    Score best = score_of({a, b});
+    const int spread = best.spread;
+    Inside best_a, best_b;
+    bool any = false;
+    const auto attempt = [&](const Inside& in_a, const Inside& in_b) {
+        if (in_a.empty() || in_b.empty()) return;
+        Score s = score_of({in_a, in_b});
+        for (const auto& [item, n] : items) s.moved += double(std::llabs(units_of(in_a, item) - units_of(a, item))) * size_of(item);
+        if (s < best) best = s, best_a = in_a, best_b = in_b, any = true;
+    };
+    for (uint32_t set = 0; set < 1u << items.size(); ++set) {
+        Inside in_a, in_b;
+        double fill_a = 0, fill_b = 0;
+        bool fits = true;
+        for (size_t i = 0; i < items.size(); ++i) {
+            const auto [item, n] = items[i];
+            const bool first = (set >> i & 1) != 0;
+            (first ? in_a : in_b)[item] = n;
+            (first ? fill_a : fill_b) += double(n) * size_of(item);
+            fits = fits && may(first ? allowed_a : allowed_b, item);
+        }
+        if (!fits || fill_a > 1 + EPS) continue;
+        if (fill_b <= 1 + EPS) {
+            attempt(in_a, in_b);
+        } else if (spread > int(items.size())) {
+            for (const auto& [item, q] : in_b) {  // one of them fills up the first bag
+                const double size = size_of(item);
+                const int64_t n = std::min(q - 1, int64_t(std::floor((1 - fill_a) / size + EPS)));
+                if (n <= 0 || fill_b - double(n) * size > 1 + EPS || !may(allowed_a, item)) continue;
+                Inside more = in_a, rest = in_b;
+                more[item] = n, rest[item] = q - n;
+                attempt(more, rest);
+            }
+        }
+    }
+    if (any) a = best_a, b = best_b;
+    return any;
+}
+
+// From what is in the bags to what shall be in them. Each piece is moved once, straight to its new bag; no bag gets too
+// full or empty on the way (the game removes empty ones). False if there is no such order.
+inline bool way_to(const std::vector<Bag>& bags, const std::vector<int>& group, const std::vector<Inside>& start, const std::vector<Inside>& target,
+                   std::vector<Move>& moves) {
+    const int count = int(group.size());
+    std::vector<Inside> now = start;
+    std::vector<double> fill(count);
+    std::vector<int64_t> units(count);
+    std::vector<std::vector<int64_t>> left(count);
+    for (int i = 0; i < count; ++i) {
+        fill[i] = fill_of(bags[group[i]]);
+        for (const Stack& s : bags[group[i]].stacks) units[i] += s.quantity, left[i].push_back(s.quantity);
+    }
+    moves.clear();
+    for (;;) {
+        Move best = {-1, 0, 0, 0};
+        double best_worth = 0;
+        bool open = false;
+        for (int from = 0; from < count; ++from) {
+            const std::vector<Stack>& stacks = bags[group[from]].stacks;
+            for (int s = 0; s < int(stacks.size()); ++s) {
+                const uint32_t item = stacks[s].item;
+                const double size = size_of(item);
+                const int64_t over = std::min(units_of(now[from], item) - units_of(target[from], item), left[from][s]);
+                if (over <= 0) continue;
+                open = true;
+                for (int to = 0; to < count; ++to) {
+                    const int64_t want = std::min(over, to == from ? 0 : units_of(target[to], item) - units_of(now[to], item));
+                    const int64_t n = std::min({want, int64_t(std::floor((1 - fill[to]) / size + EPS)), units[from] - 1});
+                    if (n <= 0) continue;
+                    const double worth = (n == want ? 10 : 0) + double(n) * size;  // complete ones first: fewer transfers
+                    if (best.from < 0 || worth > best_worth + EPS) best = {from, s, to, n}, best_worth = worth;
+                }
+            }
+        }
+        if (!open) return true;
+        if (best.from < 0) return false;
+        const uint32_t item = bags[group[best.from]].stacks[best.stack].item;
+        const double size = size_of(item);
+        moves.push_back({group[best.from], best.stack, group[best.to], best.n});
+        left[best.from][best.stack] -= best.n;
+        now[best.from][item] -= best.n, now[best.to][item] += best.n;
+        fill[best.from] -= double(best.n) * size, fill[best.to] += double(best.n) * size;
+        units[best.from] -= best.n, units[best.to] += best.n;
+    }
+}
+
+// Moves that leave the loot of one place in fewer different bags, or none. Bags with loot of unknown size are left alone.
+inline std::vector<Move> regroup(const std::vector<Bag>& bags, const Guid& place, bool apart) {
+    std::vector<int> group;
+    std::vector<Inside> state;
+    std::vector<std::set<Kind>> allowed;
+    for (size_t i = 0; i < bags.size(); ++i) {
+        if (bags[i].place != place || bags[i].stacks.empty() || fill_of(bags[i]) < 0) continue;
+        group.push_back(int(i));
+        state.emplace_back();
+        allowed.emplace_back();
+        for (const Stack& s : bags[i].stacks) state.back()[s.item] += s.quantity, allowed.back().insert(kind_of(s.item));
+    }
+    const std::vector<Inside> start = state;
+    int fewest = score_of(state).spread;
+    std::vector<Move> best;
+    std::map<std::pair<size_t, size_t>, std::pair<Inside, Inside>> same;  // pairs that were looked at and have not changed since
+    for (int round = 0; round < 40; ++round) {
+        bool changed = false;
+        for (size_t i = 0; i + 1 < state.size(); ++i)
+            for (size_t j = i + 1; j < state.size(); ++j) {
+                const auto seen = same.find({i, j});
+                if (seen != same.end() && seen->second.first == state[i] && seen->second.second == state[j]) continue;
+                if (share_out(state[i], state[j], apart ? &allowed[i] : nullptr, apart ? &allowed[j] : nullptr)) {
+                    changed = true;
+                    const int spread = score_of(state).spread;
+                    std::vector<Move> moves;
+                    if (spread < fewest && way_to(bags, group, start, state, moves)) fewest = spread, best = std::move(moves);
+                }
+                same[{i, j}] = {state[i], state[j]};
+            }
+        if (!changed) break;
+    }
+    return best;
 }
 
 // ---- Watcher: notices a new trunk, and a bag put into one -----------------------------------------------------------
