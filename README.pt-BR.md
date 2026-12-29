@@ -36,8 +36,9 @@ Desligado por padrão. Ligue **Gerenciar as bolsas** no menu, abra o porta-malas
 - Pegar uma bolsa inteira ou só parte do saque. Ele vai para uma bolsa que você carrega ou para uma nova. O limite continua sendo de duas bolsas.
 - Guardar as bolsas que você carrega, também em um porta-malas vazio.
 - Organizar tudo com um botão. Se não der para liberar uma bolsa, os itens iguais são agrupados.
+- Ver os animais que você caçou e tirá-los do porta-malas (por enquanto só na versão para VISE). Com um animal nas mãos, o botão continua sendo do jogo, e você o guarda como sempre.
 
-Não há animação: a bolsa simplesmente aparece no personagem.
+Não há animação: a bolsa ou o animal simplesmente aparece no personagem.
 
 | Ação | Xbox | PlayStation | Teclado | Mouse |
 |---|---|---|---|---|
@@ -78,7 +79,7 @@ Instale apenas uma das duas versões.
 
 ### VISE
 
-Baixe `smart_trunk-1.2.1.zip` no [VISE Mods](https://vise.website/mod/smart-trunk) ou na [página de releases](https://github.com/jnsdias/smart-trunk/releases/latest).
+Baixe `smart_trunk-1.2.2.zip` no [VISE Mods](https://vise.website/mod/smart-trunk) ou na [página de releases](https://github.com/jnsdias/smart-trunk/releases/latest).
 
 **Manual:** extraia o zip na pasta onde fica a pasta `scripts` do VISE, para que o arquivo fique em `scripts/smart_trunk.luau`. No LarpMoreBetter 0.8, é a pasta `bin`. No 0.9, pode ser a pasta principal, ao lado do `larp.exe`.
 
@@ -88,7 +89,7 @@ Para desinstalar, apague `scripts/smart_trunk.luau`.
 
 ### Kerosene
 
-Baixe `SmartTrunk-Kerosene-1.2.1.zip` na [página de releases](https://github.com/jnsdias/smart-trunk/releases/latest) e extraia `SmartTrunk.asi` na sua pasta `mods`, ao lado do `Kerosene.asi`.
+Baixe `SmartTrunk-Kerosene-1.2.1.zip` na [release 1.2.1](https://github.com/jnsdias/smart-trunk/releases/tag/v1.2.1) e extraia `SmartTrunk.asi` na sua pasta `mods`, ao lado do `Kerosene.asi`.
 
 **Pelo jogo:** instale pelo [Workshop do Kerosene](https://kerosene.gg/workshop/addons/smart-trunk/) (**Main Menu > Workshop**), que também mantém o mod atualizado.
 

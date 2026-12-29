@@ -1,4 +1,4 @@
--- Smart Trunk 1.2.1 for VISE (Luau, GTA VI 1.0.2.1)
+-- Smart Trunk 1.2.2 for VISE (Luau, GTA VI 1.0.2.1)
 --
 -- Behind your car, trunk open or closed, A (Cross) packs the loot in that trunk into as few bags as possible. The prompt
 -- is dark while there is nothing to tidy. Bags you carry are left alone.
@@ -82,7 +82,7 @@ local TEXTS = {
         not_taken = "The loot could not be taken.", not_all_taken = "Not all of the loot could be taken.",
         taken_back = "The bag could not be made. The loot is back in the trunk.",
         bag_hidden = "The loot is in a bag you carry, but the bag cannot be seen.",
-        no_room = "No room", full = "Full", empty = "The trunk is empty",
+        no_room = "No room", animal = "Animal", animals = "Animals: %d", game_list = "Press X again: take it from the game's list.", not_given = "The animal stays in the trunk.", full = "Full", empty = "The trunk is empty",
         other = "Unknown item",
         list_failed = "The screen of the bags failed",
         shortcut = "Controller shortcut",
@@ -124,7 +124,7 @@ local TEXTS = {
         not_taken = "Não foi possível pegar o saque.", not_all_taken = "Não foi possível pegar todo o saque.",
         taken_back = "Não foi possível criar a bolsa. O saque voltou para o porta-malas.",
         bag_hidden = "O saque está em uma bolsa que você carrega, mas ela não aparece.",
-        no_room = "Sem espaço", full = "Cheia", empty = "Porta-malas vazio",
+        no_room = "Sem espaço", animal = "Animal", animals = "Animais: %d", game_list = "Aperte X de novo: retire pela lista do jogo.", not_given = "O animal continua no porta-malas.", full = "Cheia", empty = "Porta-malas vazio",
         other = "Item desconhecido",
         list_failed = "A tela das bolsas falhou",
         shortcut = "Atalho do controle",
@@ -168,6 +168,9 @@ local cars = nil -- where the cars are in the inventory, so that a look into the
 local last_inv = nil
 local asked, sizes_off, tags = {}, false, nil -- see ask_sizes
 local watcher = Core.new_watcher()
+-- The game keeps the animal itself in the car, hidden, and counts it from there. The item in the trunk only comes with a saved
+-- game. known: "model|condition" of the animal each item stands for, seen when one is stored or taken out
+watcher.animals = { known = { ["A73CBBBA"] = "0x19C29F14560B5178|3" }, before = {}, time = 0, bodies = {}, seen_bodies = {}, wait = 0 }
 local watch_timer = 0
 local tidy_trunks = false -- the automatic was just turned on: all trunks are due once
 local poll_timer = 0
@@ -462,7 +465,7 @@ local function start(mode, places)
         end
         stack = { { r = root, i = 0, depth = 0 } }
     end
-    job = { mode = mode, places = places, inv = inv, stack = stack, whole = whole, cars = {}, trunks = {}, guids = {}, found = {}, read = 0 }
+    job = { mode = mode, places = places, inv = inv, stack = stack, whole = whole, cars = {}, trunks = {}, guids = {}, found = {}, others = {}, read = 0 }
     return not fault
 end
 
@@ -606,6 +609,8 @@ local function finish()
         learn(done)
     end
     snapshot, trunks, trunk_guids = done.found, done.trunks, done.guids
+    watcher.others = done.others
+    watcher.animals.learn(done)
     snapshot_visit = at_trunk and visit or nil
     if done.mode == "watch" then
         local places = watcher:observe(done.found)
@@ -644,6 +649,9 @@ local function step()
                 table.insert(job.found, bag)
                 table.remove(job.stack)
             elseif child then
+                if job.guids[top.r.id] and child.kids == 0 and child.item ~= 0x970D49AE then -- in a trunk, but no bag: an animal of a hunt
+                    table.insert(job.others, { r = child, id = child.id, place = top.r.id, item = child.item, other = true, stacks = {}, worth = 0 })
+                end
                 if top.cars and child.slot == SLOT_TRUNK then
                     job.trunks[child.id] = top.r.id
                     job.guids[child.id] = child.guid
@@ -931,6 +939,245 @@ local function read(address, size)
         return nil
     end
     return vise.memory.read(address, size)
+end
+
+-- What lies in a car, found the way the game's own list does it: the handle of the car leads to its address, that to the list of what
+-- it holds, and each entry back to a handle. Only checked reads, a few per tick, and nothing is believed that does not
+-- lead back to the same handle. Offsets of GTA VI 1.0.2.1.
+do
+    local HANDLES, POOLS, PARTS = 0x7445E40, 0xABBE7C0, 0xABBF3B0
+    local HOLDS, IS_ITEM = 0x5C, 0x59 -- which part of an entity: what it holds, and the item it stands for
+    local WAIT = {}
+    local memo, left, base = {}, 0, nil
+
+    -- 64 bit numbers as two halves, high and low
+    local function mul(ah, al, bh, bl)
+        local a0, a1, b0, b1 = al % 65536, al // 65536, bl % 65536, bl // 65536
+        local low = a0 * b0
+        local m1 = a1 * b0 + low // 65536
+        local mid = m1 % 65536 + a0 * b1
+        local function part(x, y)
+            return ((x % 65536) * y + ((x // 65536) * (y % 65536) % 65536) * 65536) % 4294967296
+        end
+        local high = a1 * b1 + m1 // 65536 + mid // 65536
+        return (high + part(ah, bl) + part(al, bh)) % 4294967296, (mid % 65536) * 65536 + low % 65536
+    end
+
+    local function add(ah, al, bh, bl)
+        local low = al + bl
+        return (ah + bh + low // 4294967296) % 4294967296, low % 4294967296
+    end
+
+    local function rotate(h, l, n)
+        if n >= 32 then
+            h, l, n = l, h, n - 32
+        end
+        return bit32.bor(bit32.lshift(h, n), bit32.rshift(l, 32 - n)), bit32.bor(bit32.lshift(l, n), bit32.rshift(h, 32 - n))
+    end
+
+    local function mix(h, l)
+        h, l = mul(h, bit32.bxor(l, bit32.rshift(h, 1)), 0xFF51AFD7, 0xED558CCD)
+        h, l = mul(h, bit32.bxor(l, bit32.rshift(h, 1)), 0xC4CEB9FE, 0x1A85EC53)
+        return h, bit32.bxor(l, bit32.rshift(h, 1))
+    end
+
+    -- MurmurHash3 (public domain, Austin Appleby), x64 128 bit, seed 0, of the 16 bytes at `at`: its lowest 32 bits
+    local function hash(b, at)
+        local ah, al = mul(buffer.readu32(b, at + 4), buffer.readu32(b, at), 0x87C37B91, 0x114253D5)
+        ah, al = rotate(ah, al, 31)
+        ah, al = mul(ah, al, 0x4CF5AD43, 0x2745937F)
+        ah, al = rotate(ah, al, 27)
+        ah, al = mul(ah, al, 0, 5)
+        ah, al = add(ah, al, 0, 0x52DCE729)
+        local bh, bl = mul(buffer.readu32(b, at + 12), buffer.readu32(b, at + 8), 0x4CF5AD43, 0x2745937F)
+        bh, bl = rotate(bh, bl, 33)
+        bh, bl = mul(bh, bl, 0x87C37B91, 0x114253D5)
+        bh, bl = rotate(bh, bl, 31)
+        bh, bl = add(bh, bl, ah, al)
+        bh, bl = mul(bh, bl, 0, 5)
+        bh, bl = add(bh, bl, 0, 0x38495AB5)
+        al, bl = bit32.bxor(al, 16), bit32.bxor(bl, 16)
+        ah, al = add(ah, al, bh, bl)
+        bh, bl = add(bh, bl, ah, al)
+        ah, al = mix(ah, al)
+        bh, bl = mix(bh, bl)
+        local _, low = add(ah, al, bh, bl)
+        return low
+    end
+
+    -- A look takes more reads than one tick may cost: what was read is kept, and the look starts over in the next tick
+    local function get(address, size)
+        local key = string.format("%.0f/%d", address, size)
+        if memo[key] == nil then
+            if left == 0 then
+                error(WAIT)
+            end
+            left -= 1
+            memo[key] = read(address, size) or false
+        end
+        return memo[key] or nil
+    end
+
+    local function pointer(address)
+        local b = get(address, 8)
+        return b and u64(b, 0) or 0
+    end
+
+    local function entity_of(b, at)
+        local head = get(base + HANDLES, 16)
+        local groups = head and buffer.readu32(head, 0) or 0
+        if groups == 0 or bit32.band(groups, groups - 1) ~= 0 then
+            return nil
+        end
+        local h, wanted = hash(b, at), buffer.readstring(b, at, 16)
+        local group = bit32.band(bit32.rshift(h, 7), groups - 1)
+        for _ = 1, 8 do
+            local g = get(u64(head, 8) + group * 0x190, 0x190) -- 16 marks, then 16 times a handle and a pointer
+            local free = g == nil
+            for i = 0, g and 15 or -1 do
+                local mark = buffer.readu8(g, i)
+                free = free or mark == 0x80
+                if mark == h % 128 and buffer.readstring(g, 0x10 + i * 24, 16) == wanted then
+                    return pointer(u64(g, 0x20 + i * 24) + 0x18)
+                end
+            end
+            if free then
+                return nil
+            end
+            group = bit32.band(group + 1, groups - 1)
+        end
+        return nil
+    end
+
+    local function handle_of(entity)
+        local node = pointer(entity + 0x10)
+        for _ = 1, 24 do
+            local link = node ~= 0 and get(node, 16)
+            if not link then
+                return nil
+            end
+            local b = get(u64(link, 0) + 8, 16)
+            if b and not guid_empty(b, 0) and entity_of(b, 0) == entity then
+                return buffer.readstring(b, 0, 16)
+            end
+            node = u64(link, 8)
+        end
+        return nil
+    end
+
+    -- The game's short references: place in the pool, kind, and a count that tells a new entity from an old one
+    local function entity_at(ref)
+        local i = bit32.band(ref, 0x1FFFF)
+        local pool = i ~= 0x1FFFF and get(pointer(base + POOLS + bit32.extract(ref, 17, 5) * 8), 0x38)
+        local b = pool and get(u64(pool, 0x28) + i * 4, 4)
+        if not b then
+            return nil
+        end
+        local state, must = buffer.readu32(b, 0), buffer.readu32(pool, 0x30)
+        if bit32.extract(state, 17, 10) ~= bit32.rshift(ref, 22) or bit32.band(state, must) ~= must then
+            return nil
+        end
+        return u64(pool, 0) + buffer.readu32(pool, 8) * i
+    end
+
+    local function part_of(ref, which)
+        local t = get(base + PARTS + bit32.extract(ref, 17, 5) * 0x238, 0x60)
+        local n, kind = t and buffer.readu32(t, 0x14) or 0, t and buffer.readu8(t, which) or 0xFF
+        if n == 0 or kind == 0xFF then
+            return nil
+        end
+        -- four bytes from an even place, of which two are the number
+        local at = u64(t, 0x20) + (n * bit32.band(ref, 0x1FFFF) + kind) * 2
+        local b = get(at - at % 4, 4)
+        local i = b and buffer.readu16(b, at % 4) or 0xFFFF
+        local list = i ~= 0xFFFF and get(u64(t, 0x30) + kind * 16, 16)
+        return list and u64(list, 0) + i * u64(list, 8) or nil
+    end
+
+    -- nil if the way is another one in this version of the game, otherwise all that lies in the car
+    local function look_into(vehicle)
+        local a = watcher.animals
+        if not a.ref then
+            local entity = entity_of(buffer.fromstring(vehicle), 0)
+            if not entity or entity == 0 or handle_of(entity) ~= vehicle then
+                return nil
+            end
+            local b = get(entity + 0x9C, 4)
+            a.ref = b and buffer.readu32(b, 0) or nil
+            if not a.ref then
+                return nil
+            end
+        end
+        local holds, all = part_of(a.ref, HOLDS), {}
+        local b = holds and get(holds + 0x14, 4)
+        for i = 0, b and math.min(buffer.readu32(b, 0), 16) - 1 or -1 do
+            local r = get(holds + 0x58 + i * 0x90, 4)
+            local ref = r and buffer.readu32(r, 0) or 0x1FFFF
+            if not a.seen_bodies[ref] then
+                local entity = entity_at(ref)
+                local handle = entity and handle_of(entity)
+                if handle then
+                    a.seen_bodies[ref] = { handle = handle }
+                end
+            end
+            local seen = a.seen_bodies[ref]
+            if seen and not seen.id then -- the item comes a moment after the animal
+                local item = part_of(ref, IS_ITEM)
+                local g = item and get(item + 0x1038, 16)
+                if g and not guid_empty(g, 0) then
+                    a.seen_bodies[ref] = { handle = seen.handle, id = guid_text(g, 0), guid = guid_copy(g, 0) }
+                end
+            end
+            table.insert(all, a.seen_bodies[ref])
+        end
+        return all
+    end
+
+    -- Every tick at the trunk. True: something else lies in the car than before.
+    function watcher.animals.follow(dt, vehicle)
+        local a = watcher.animals
+        if a.car ~= vehicle or a.visit ~= visit then
+            a.car, a.visit, a.ref, a.bodies, a.seen_bodies, a.pass, a.wait = vehicle, visit, nil, {}, {}, nil, 0
+        end
+        if not vehicle or a.unknown or #vehicle ~= 16 or not vise.memory or not vise.memory.read then
+            return false
+        end
+        a.wait -= dt
+        if not a.pass then
+            if a.wait > 0 then
+                return false
+            end
+            if not base then
+                local ok, found = pcall(vise.native.call, "VISE::_GAME_IMAGE_BASE", "->u64")
+                base = ok and tonumber(found) or reader.base
+                if not base then
+                    return false
+                end
+            end
+            a.pass, memo = true, {}
+        end
+        left = READS
+        local ok, all = pcall(look_into, vehicle)
+        if not ok and all == WAIT then
+            return false
+        end
+        a.pass, a.wait = nil, 0.2
+        if not ok or not all then
+            a.failed = (a.failed or 0) + 1
+            if a.failed >= 5 then -- not just a car that is about to go
+                a.unknown = true
+                log("animals: what lies in the car cannot be read: " .. string.sub(tostring(all), 1, 120))
+            end
+            return false
+        end
+        a.failed = 0
+        local changed = #all ~= #a.bodies
+        for i, body in ipairs(all) do
+            changed = changed or body ~= a.bodies[i]
+        end
+        a.bodies = all
+        return changed
+    end
 end
 
 local function is_image(address)
@@ -1258,6 +1505,39 @@ local function bags_in(place)
         end
     end
     return bags
+end
+
+-- An animal of a hunt, or anything else in the hands that is not a bag, is put into the trunk with the game's own X, and
+-- its name stands where our buttons are explained. A bag on the back counts as one, an animal does not.
+local function hands_taken()
+    local ped = P("PLAYER::PLAYER_PED_ID", "->h")
+    watcher.animals.held = nil
+    local thing = valid(ped) and P("PED::_GET_FIRST_ENTITY_PED_IS_CARRYING", "h->h", ped)
+    if not valid(thing) then
+        return false
+    elseif P("ENTITY::IS_ENTITY_A_PED", "h->b", thing) == true then
+        watcher.animals.held = thing
+        return true
+    elseif P("0x0A39FD3BB0CC7794", "h->i32", ped) == 0 then
+        return true
+    end
+    -- The first one is the bag: is there an animal in the other hand? The game's list of what is carried in one of its ways
+    -- (0x08 number, 0x10 size of each, 0x14 flags, 0x28 the entities)
+    for way = 0, 3 do
+        local ok, list = pcall(vise.native.call, "ENTITY::_GET_CARRIABLE_ENTITY_LIST_FROM_PED", "h,i32,u32->u64", ped, way, 0)
+        list = ok and tonumber(list) or 0
+        local b = list ~= 0 and read(list, 0x28 + 6 * 16)
+        if b and buffer.readu32(b, 0x10) == 16 and buffer.readu32(b, 0x14) % 2 == 0 then
+            for i = 0, math.min(buffer.readu32(b, 8), 6) - 1 do
+                local other = buffer.readstring(b, 0x28 + i * 16, 16)
+                if valid(other) and P("ENTITY::IS_ENTITY_A_PED", "h->b", other) == true then
+                    watcher.animals.held = other
+                    return true
+                end
+            end
+        end
+    end
+    return false
 end
 
 local function can_browse(place)
@@ -1790,10 +2070,15 @@ local function update_take(dt)
     local t = taking
     t.time += dt
     if fault or current_inventory() ~= t.inv then
+        if t.animal then
+            watcher.animals.stop("other character")
+        end
         taking = nil
         return
     end
-    if t.bags then
+    if t.animal then
+        watcher.animals.carry()
+    elseif t.bags then
         store_step(t)
     elseif t.step == "next" then
         local bags = carried_bags(t.inv)
@@ -2126,6 +2411,210 @@ local function tell_device()
     end
 end
 
+-- Which animal is in the hands at the trunk, asked with every look at where the player stands
+function watcher.animals.look()
+    local a = watcher.animals
+    if hands_taken() and a.held then
+        local ok, model = pcall(vise.native.call, "ENTITY::GET_ENTITY_MODEL", "h->u64", a.held)
+        local ok2, clean = pcall(vise.native.call, "PED::_GET_PED_DAMAGE_CLEANLINESS", "h->i32", a.held)
+        a.seen = ok and ok2 and type(clean) == "number" and { what = tostring(model) .. "|" .. clean, time = a.time } or nil
+    end
+end
+
+-- The animals in the trunk for the screen: each body once, together with its item if it has one
+function watcher.animals.list(place)
+    local a, all, taken = watcher.animals, {}, {}
+    for _, other in ipairs(watcher.others or {}) do
+        if other.place == place then
+            other.body = nil
+            table.insert(all, other)
+        end
+    end
+    for _, body in ipairs(place == trunk_of_car() and a.bodies or {}) do
+        if body.animal == nil and valid(body.handle) then
+            body.animal = P("ENTITY::IS_ENTITY_A_PED", "h->b", body.handle) == true
+            local ok, model = pcall(vise.native.call, "ENTITY::GET_ENTITY_MODEL", "h->u64", body.handle)
+            local ok2, clean = pcall(vise.native.call, "PED::_GET_PED_DAMAGE_CLEANLINESS", "h->i32", body.handle)
+            body.what = ok and ok2 and tostring(model) .. "|" .. tostring(clean) or nil
+            log(string.format("animal in the car: %s, item %s", tostring(body.what), tostring(body.id)))
+        end
+        if body.animal and valid(body.handle) then
+            local mine
+            for _, other in ipairs(all) do
+                if other.id == body.id then
+                    mine = other
+                end
+            end
+            for _, other in ipairs(mine and {} or all) do -- not linked, but the same animal
+                if not mine and not other.body and not other.loose and a.known[string.format("%08X", other.item)] == body.what then
+                    mine = other
+                end
+            end
+            if mine then
+                a.remember(string.format("%08X", mine.item), body.what)
+                mine.body = body.handle
+            else
+                local item = 0 -- stored since the game was loaded: no item, but maybe its name is known
+                for key, what in pairs(a.known) do
+                    if what == body.what then
+                        item = tonumber(key, 16) or 0
+                    end
+                end
+                table.insert(all, { id = "body " .. body.handle, place = place, item = item, other = true, loose = true, stacks = {}, worth = 0, body = body.handle, guid = body.guid })
+            end
+        end
+    end
+    return all
+end
+
+function watcher.animals.remember(key, what)
+    local a = watcher.animals
+    if what and a.known[key] ~= what then
+        a.known[key] = what
+        log("animal " .. key .. " is " .. what)
+        pcall(vise.storage.set, "animals", a.known)
+    end
+end
+
+-- After a look into the trunks: one item more after an animal was in the hands, or one less with one in them now, is that animal
+function watcher.animals.learn(done)
+    local a, changed, count = watcher.animals, nil, 0
+    for place in pairs(done.guids) do
+        local now = {}
+        for _, other in ipairs(done.others) do
+            if other.place == place then
+                now[other.id] = other.item
+            end
+        end
+        local before = a.before[place]
+        for id, item in pairs(before and now or {}) do
+            if not before[id] then
+                changed, count = { item = item, within = 12 }, count + 1
+            end
+        end
+        for id, item in pairs(before or {}) do
+            if not now[id] then
+                changed, count = { item = item, within = 0.5 }, count + 1
+            end
+        end
+        a.before[place] = now
+    end
+    if count == 1 and a.seen and not taking and a.time - a.seen.time <= changed.within then
+        a.remember(string.format("%08X", changed.item), a.seen.what)
+    end
+end
+
+-- The game's own command for taking an item away, asked like the one for adding: nil if this is another version of the game
+function watcher.animals.request(guid)
+    local ok, base = pcall(vise.native.call, "VISE::_GAME_IMAGE_BASE", "->u64")
+    base = ok and tonumber(base) or reader.base
+    local at = base and base + 0x3EA4A85 -- in the command's code: the number that the type of a request must have at +0x10
+    local b = at and read(at, 8)
+    if not b or buffer.readu32(b, 0) ~= 0xFBC36CF7 or buffer.readu32(b, 4) ~= 0x5C1D1191 then
+        return nil
+    end
+    local r = buffer.create(0x40)
+    buffer.writeu32(r, 0, (at - 0x10) % 4294967296)
+    buffer.writeu32(r, 4, (at - 0x10) // 4294967296)
+    buffer.writeu32(r, 0x08, 0x9E01FDAB) -- the reason: the game's own transfer
+    buffer.copy(r, 0x18, guid, 0, 16)
+    buffer.writeu32(r, 0x28, 1)
+    return r
+end
+
+-- Hands over an animal: the very one that lies in the car, never a copy. False: not possible, nothing done.
+function watcher.animals.give(bag)
+    local inv, ped = current_inventory(), Q("PLAYER::PLAYER_PED_ID", "->h")
+    if not inv or not valid(ped) or not valid(bag.body) or hands_taken() then
+        log("animal: not found in the car")
+        return false
+    end
+    local way
+    for i = 0, 2 do -- the ways to carry this animal
+        local one = Q("0x1B73B694CB0FF758", "h,i32->u32", bag.body, i)
+        way = way or (type(one) == "number" and one ~= 0 and one or nil)
+    end
+    if not way then
+        log("animal: no way to carry it")
+        return false
+    end
+    Q("TASK::_REQUEST_CARRIABLE_CONFIG", "u32,h->", way, ped)
+    taking = { animal = bag, object = bag.body, inv = inv, guid = bag.r and bag.r.guid or bag.guid, way = way, step = "way", time = 0 }
+    return true
+end
+
+function watcher.animals.in_car(handle)
+    for _, body in ipairs(watcher.animals.bodies) do
+        if body.handle == handle then
+            return true
+        end
+    end
+    return false
+end
+
+-- Nothing is ever deleted here: the animal is the player's
+function watcher.animals.stop(why)
+    local t = taking
+    taking = nil
+    log("animal: not handed over: " .. why)
+    if watcher.animals.in_car(t.object) then
+        say(T.not_given)
+    elseif valid(t.object) and t.step ~= "way" then -- out of the car, but not in the hands: it must not stay hidden
+        Q("ENTITY::SET_ENTITY_VISIBLE", "h,b->", t.object, true)
+    end
+end
+
+function watcher.animals.carry()
+    local t, stop = taking, watcher.animals.stop
+    local ped = Q("PLAYER::PLAYER_PED_ID", "->h")
+    if not valid(ped) or not valid(t.object) then
+        stop("the character or the animal is gone")
+    elseif t.step == "way" then
+        if Q("TASK::_HAS_REQUESTED_CARRIABLE_CONFIG_LOADED", "u32,h->b", t.way, ped) == true then
+            next_step(t, "hands")
+            t.asked, t.next = 0, 0
+        elseif t.time > 4 then
+            stop("way to carry it not loaded")
+        end
+    elseif t.step == "hands" then
+        if hands_taken() and watcher.animals.held == t.object then
+            local shown = Q("ENTITY::IS_ENTITY_VISIBLE", "h->b", t.object)
+            log(string.format("animal: in the hands after %.2f s, asked %d times", t.time, t.asked))
+            if shown == false then
+                Q("ENTITY::SET_ENTITY_VISIBLE", "h,b->", t.object, true)
+            end
+            next_step(t, "out")
+        elseif t.time > 2.5 then
+            stop("it does not come into the hands")
+        else
+            -- Asked for in the car it only comes out and would fall down. Asked for again, now lying free, it comes into the hands.
+            -- Hidden until then, as it was in the car.
+            if t.time >= t.next and t.asked < 5 then
+                t.asked, t.next = t.asked + 1, t.time + 0.25
+                log(string.format("animal: asked for, state %s, in the car's list: %s",
+                    tostring(Q("ENTITY::GET_CARRIABLE_ENTITY_STATE", "h->u32", t.object)), tostring(watcher.animals.in_car(t.object))))
+                Q("TASK::TASK_CARRIABLE", "h,u32,h,u32,i32->", t.object, 0, ped, 0, 0) -- 0: the game chooses hand, hands or shoulders
+            end
+            Q("ENTITY::SET_ENTITY_VISIBLE", "h,b->", t.object, false)
+        end
+    else -- out of the car's list by itself, but its item stays and would be counted as a second animal
+        local listed = watcher.animals.in_car(t.object)
+        local item = t.guid and read_record(t.inv, t.guid) ~= nil
+        if item and not listed and not t.spent and hands_taken() and watcher.animals.held == t.object then -- only ever with the animal in the hands
+            t.spent = true
+            local request = watcher.animals.request(t.guid)
+            local ok, result = false, "other version of the game"
+            if request then
+                ok, result = pcall(vise.native.call, "INVENTORY::_INVENTORY_USE_STACKABLE_ITEM", "i32,buf->i32", t.inv, request)
+            end
+            log(string.format("animal: its item asked away: %s %s", tostring(ok), string.sub(tostring(result), 1, 150)))
+        elseif (not listed and not item and t.time > 0.5) or t.time > 3 then
+            log(string.format("animal: handed over after %.2f s, still in the car's list: %s, item still there: %s", t.time, tostring(listed), tostring(item)))
+            taking, watch_timer = nil, WATCH_EVERY
+        end
+    end
+end
+
 local function show_screen(place)
     tell_device()
     Kit.input.bind("back", { "ESCAPE", "BACK" }, nil, "Esc")
@@ -2140,7 +2629,33 @@ local function show_screen(place)
             name = loot_name,
             price = function(item) return prices[item] or nil end,
             money = money,
-            bags = function() return rows_in(screen.place) end,
+            bags = function() -- and behind them what is no bag, in the spaces of the trunk
+                local all = rows_in(screen.place)
+                for _, other in ipairs(watcher.animals.list(screen.place)) do
+                    if other.loose or table.find(SPACES, other.r.slot) then
+                        if prices[other.item] == nil then
+                            local ok, price = pcall(read_price, other.item)
+                            prices[other.item] = ok and price or false
+                        end
+                        table.insert(all, other)
+                    end
+                end
+                return all
+            end,
+            label = function(item) -- the game's own words, in the language of the player
+                local out = buffer.create(256)
+                local ok, n = pcall(vise.native.call, "VISE::_GET_TEXT_LABEL", "u32,buf,i32->i32", item, out, 256)
+                return ok and type(n) == "number" and n > 0 and n < 256 and buffer.readstring(out, 0, n) or nil
+            end,
+            take_other = function(bag)
+                if watcher.animals.give(bag) then
+                    return
+                end
+                -- Its body was not found: the game hands it over, from its own list
+                log("the game's list for what is no bag")
+                reader.game_list = true
+                say(T.game_list)
+            end,
             can_tidy = function() return untidy(screen.place) end,
             tidy = function()
                 tidy(screen.place, true)
@@ -2257,12 +2772,12 @@ local function update_x()
     down = ok and down == true
     local pressed = down and not x_was
     x_was = down
-    if x_place and not pressed then -- the same control on the keyboard
+    if (x_place or watcher.early) and not pressed then -- the same control on the keyboard
         local read, just = pcall(vise.native.call, "PAD::IS_CONTROL_JUST_PRESSED", "i32,u32->b", 0, LIST_CONTROL)
         pressed = read and just == true and not down
     end
     local ours = not prompt_off and not fault and at_trunk
-        and not taking and not (screen and screen.is_open) and can_browse(x_place)
+        and not taking and not (screen and screen.is_open) and (can_browse(x_place) or watcher.early) and not reader.game_list
     -- The game's own loadout is there while LB is held, in slow motion (0.1), and its X puts the long guns away. The slow
     -- motion tells it on the keyboard as well.
     if ours then
@@ -2277,6 +2792,14 @@ local function update_x()
     -- "Disabled" is not enough, the game's list reads it all the same. Exclusive to scripts it does not; asked for every tick.
     if ours or (screen and screen.is_open) or kit_left > 0 then
         quiet("PAD::SET_INPUT_EXCLUSIVE", "i32,u32->", 0, LIST_CONTROL)
+    end
+    if ours and watcher.early then
+        watcher.pressed_early = (pressed or watcher.pressed_early) and watcher.animals.time or nil
+        return
+    end
+    if watcher.pressed_early and (ours or not at_trunk or watcher.animals.time - watcher.pressed_early > 1) then
+        pressed = pressed or ours
+        watcher.pressed_early = nil
     end
     if ours and pressed then
         log("X opens the screen")
@@ -2409,7 +2932,8 @@ local function update_prompt(dt)
         end
     end
     prompt_timer += dt
-    if prompt_timer < TRUNK_CHECK_EVERY then
+    -- Walking up with the X already pressed: the game must not be faster with its own list
+    if prompt_timer < (manages() and not at_trunk and 0.05 or TRUNK_CHECK_EVERY) then
         return
     end
     local passed = prompt_timer
@@ -2429,6 +2953,7 @@ local function update_prompt(dt)
         hide_prompt()
     end
     at_trunk = ahead ~= nil
+    watcher.early = false
     if at_trunk and not was then
         visit += 1
         if not (cars and #cars == 0) then
@@ -2436,8 +2961,12 @@ local function update_prompt(dt)
         end
     end
     behind_for = at_trunk and behind_for + passed or 0
-    if prompt_off or behind_for < BEHIND_FOR then
+    if at_trunk and not taking then
+        watcher.animals.look()
+    end
+    if prompt_off or not at_trunk or (behind_for < BEHIND_FOR and not manages()) then
         if not at_trunk then
+            reader.game_list = nil
             reason("not behind the car")
         end
         hide_prompt()
@@ -2461,6 +2990,9 @@ local function update_prompt(dt)
     end
     if not snapshot then
         reason("bags not read yet")
+        -- Right after loading: the X already is ours, and opens the screen as soon as the bags are known. Not for ever.
+        watcher.early = manages() and behind_for < 8 and has_doors() and not hands_taken()
+            and (P("VEHICLE::GET_VEHICLE_DOOR_ANGLE_RATIO", "h,i32->f32", car, 5) or 0) >= LID_OPEN
         hide_prompt()
         return
     elseif not has_doors() then
@@ -2474,7 +3006,11 @@ local function update_prompt(dt)
         hide_prompt()
         return
     end
-    local browse = can_browse(place)
+    local others = can_browse(place) and hands_taken()
+    if others then
+        reader.game_list = nil
+    end
+    local browse = can_browse(place) and not others
     if browse then
         local open = (P("VEHICLE::GET_VEHICLE_DOOR_ANGLE_RATIO", "h,i32->f32", car, 5) or 0) >= LID_OPEN
         if open or not options.closed then
@@ -2482,9 +3018,12 @@ local function update_prompt(dt)
             hide_prompt()
             x_place = open and place or nil
             return
+        elseif behind_for < BEHIND_FOR then -- only the prompt waits
+            hide_prompt()
+            return
         end
     elseif manages() then
-        reason("trunk of this car not known, no screen")
+        reason(others and "something else is carried, X is the game's" or "trunk of this car not known, no screen")
         hide_prompt()
         x_place = nil
         return
@@ -2603,6 +3142,10 @@ local function build_menu()
     if known and type(saved_cars) == "table" then
         learned = saved_cars
     end
+    local met, animals = pcall(vise.storage.get, "animals")
+    for item, what in pairs(met and type(animals) == "table" and animals or {}) do
+        watcher.animals.known[item] = what
+    end
     page = bridge:add_menu("smart_trunk", "Smart Trunk", T.desc)
     page:add_toggle("auto", T.auto, T.auto_desc, auto, set_auto)
     page._items_by_id.auto_2 = page._items_by_id.auto -- see show_auto
@@ -2626,6 +3169,7 @@ local function build_menu()
 end
 
 vise.on_tick(function(dt)
+    watcher.animals.time += dt
     if message_left > 0 then
         message_left -= dt
     end
@@ -2657,6 +3201,9 @@ vise.on_tick(function(dt)
     end
     read_cards(dt)
     local could = list_off
+    if watcher.animals.follow(dt, at_trunk and manages() and car or nil) and screen and not moving then
+        screen.seen = nil -- read again
+    end
     update_screen(dt)
     if list_off ~= could then
         show_rows()
@@ -2674,7 +3221,7 @@ vise.on_tick(function(dt)
     elseif tidy_trunks and not fault and not taking and not (screen and screen.is_open) then
         tidy_trunks = false
         start("auto", "trunks")
-    elseif (auto or at_trunk) and not fault then
+    elseif (auto or at_trunk or not snapshot and manages()) and not fault then
         watch_timer += dt
         if watch_timer >= (not snapshot and FIRST_LOOK_AFTER or cars and #cars == 0 and FIND_CARS_EVERY or WATCH_EVERY) then
             watch_timer = 0
@@ -2694,6 +3241,9 @@ if vise.on_unload then
     vise.on_unload(function(why)
         hide_prompt()
         if why ~= "shutdown" then
+            if taking and taking.animal then
+                watcher.animals.stop("reload")
+            end
             close_list()
             hide_hud(false)
             still_camera(false)
@@ -2704,4 +3254,4 @@ if vise.on_unload then
         end
     end)
 end
-log("1.2.1 loaded")
+log("1.2.2 loaded")

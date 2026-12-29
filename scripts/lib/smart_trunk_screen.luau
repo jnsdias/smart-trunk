@@ -37,7 +37,7 @@ local function plain(text)
     return table.concat(out), marks
 end
 
--- api: bags() fill(bag) size(item) name(item) price(item) money(amount) can_tidy() carried() whole(bag) take_bag(bag) store() take_room(loot, bag) tidy() take(loot, bag, n) move(loot, bag, to, n)
+-- api: bags() (with other = true: no bag, an animal) label(item) take_other(bag) fill(bag) size(item) name(item) price(item) money(amount) can_tidy() carried() whole(bag) take_bag(bag) store() take_room(loot, bag) tidy() take(loot, bag, n) move(loot, bag, to, n)
 function Screen.new(kit, texts, api)
     return setmetatable({ kit = kit, T = texts, api = api, blur = true, phase = "bags", bag = 1, row = 1, to = 1, n = 1, busy = false, bags = {} }, Screen)
 end
@@ -139,7 +139,7 @@ function Screen:list_places()
     local room, carried, one, both = self.api.take_room(loot, bag)
     self.places = { { room = room, carried = carried, one = one, both = both } }
     for i, other in ipairs(self.bags) do
-        if i ~= self.bag then
+        if i ~= self.bag and not other.other then
             local f = self.api.fill(other)
             local fits = f and size and size > 0 and math.floor((1 - f) / size + 0.0001) or 0
             table.insert(self.places, { bag = other, number = i, fill = f, size = size, room = math.max(fits, 0) })
@@ -211,6 +211,9 @@ function Screen:update(dt)
         elseif pressed("extra") and self.api.can_tidy() then
             self.busy = true
             self.api.tidy()
+        elseif pressed("alt") and bag and bag.other then
+            self.api.take_other(bag)
+            return false
         elseif pressed("alt") and bag and self:can_take(bag) then
             self.busy = true
             self.api.take_bag(bag)
@@ -311,6 +314,7 @@ end
 function Screen:worth(bags)
     local sum = 0
     for _, bag in ipairs(bags) do
+        sum += bag.other and self.api.price(bag.item) or 0
         for _, s in ipairs(bag.stacks) do
             local price = self.api.price(s.item)
             if not price then
@@ -422,6 +426,16 @@ function Screen:draw_loot(bag, x, y, w, chosen, rows)
     end
 end
 
+-- The game's words for an animal, "Canada Goose (Pristine)", in two parts
+function Screen:animal(bag)
+    local words = self.api.label(bag.item) or self.T.animal
+    if string.find((plain(words)), "?", 1, true) then -- letters we do not have
+        words = self.T.animal
+    end
+    local name, state = string.match(words, "^(.-)%s*%((.-)%)$")
+    return name or words, state or ""
+end
+
 function Screen:draw_cards()
     local D, T = self.kit.draw, self.T
     local shown = math.min(#self.bags, CARDS)
@@ -437,10 +451,19 @@ function Screen:draw_cards()
         end
         D.rect(x, y, w, 72, on and DARK or { 86, 82, 97, 0.94 })
         D.rect(x, y + 72, w, 102, on and { 233, 229, 226, 1 } or { 200, 196, 194, 0.85 })
-        self:text(string.format(T.bag, i), x + 16, y + 26, 22, WHITE)
-        self:text(self:level(f), x + w - 16, y + 26, 22, WHITE, "right")
-        self:bar(x + 16, y + 92, w - 32, 18, f)
-        local worth = self:worth({ bag })
+        local worth
+        if bag.other then
+            local name, state = self:animal(bag)
+            self:text(name, x + 16, y + 26, 22, WHITE, "left", w - 32)
+            self:text(state, x + 16, y + 92, 20, INK, "left", w - 32)
+            local price = self.api.price(bag.item)
+            worth = price and self.api.money(price)
+        else
+            self:text(string.format(T.bag, i), x + 16, y + 26, 22, WHITE)
+            self:text(self:level(f), x + w - 16, y + 26, 22, WHITE, "right")
+            self:bar(x + 16, y + 92, w - 32, 18, f)
+            worth = self:worth({ bag })
+        end
         if worth then
             self:text(worth, x + 16, y + 133, 21, INK)
         end
@@ -472,10 +495,13 @@ function Screen:draw_bags(on_top)
     end
     self:text(T.screen, LEFT, 110, 44, WHITE)
     if self.phase == "bags" then
-        local all = self:worth(self.bags)
-        self:text(string.format(T.count, #self.bags) .. (all and "   " .. all or "") .. self:state(), LEFT, 176, 20, { 205, 202, 214, 1 })
+        local all, animals = self:worth(self.bags), 0
+        for _, b in ipairs(self.bags) do
+            animals += b.other and 1 or 0
+        end
+        self:text(string.format(T.count, #self.bags - animals) .. (animals > 0 and "   " .. string.format(T.animals, animals) or "") .. (all and "   " .. all or "") .. self:state(), LEFT, 176, 20, { 205, 202, 214, 1 })
         if on_top then
-            local list = bag and { { { "btn_a" }, T.open } } or {}
+            local list = bag and (bag.other and { { { "btn_x" }, T.take } } or { { { "btn_a" }, T.open } }) or {}
             if bag and self:can_take(bag) then
                 table.insert(list, { { "btn_x" }, T.take_bag })
             end
@@ -494,6 +520,9 @@ function Screen:draw_bags(on_top)
             return
         end
         self:draw_cards()
+        if bag.other then
+            return
+        end
         local w = math.min(D.width() - 2 * LEFT, 760)
         D.rect(LEFT, TOP + 206, w, math.min(#bag.stacks, ROWS) * 58 + 24 + (#bag.stacks > ROWS and 24 or 0), LIGHT)
         self:draw_loot(bag, LEFT, TOP + 218, w, nil, ROWS)

@@ -36,8 +36,9 @@ Off by default. Turn on **Manage the bags** in the menu, open the trunk and pres
 - Take a whole bag or only some of its loot. It goes into a bag you carry, or into a new one. You still carry two bags at most.
 - Store the bags you carry, also in an empty trunk.
 - Tidy everything with one button. If no bag can be freed, the same loot is put together.
+- See the animals you hunted and take them out of the trunk (VISE version only for now). With an animal in your hands, the button stays the game's, so you can store it as usual.
 
-There is no animation: the bag simply appears on your character.
+There is no animation: the bag or the animal simply appears on your character.
 
 | Action | Xbox | PlayStation | Keyboard | Mouse |
 |---|---|---|---|---|
@@ -78,7 +79,7 @@ Install only one of the two versions.
 
 ### VISE
 
-Download `smart_trunk-1.2.1.zip` from [VISE Mods](https://vise.website/mod/smart-trunk) or the [releases page](https://github.com/jnsdias/smart-trunk/releases/latest).
+Download `smart_trunk-1.2.2.zip` from [VISE Mods](https://vise.website/mod/smart-trunk) or the [releases page](https://github.com/jnsdias/smart-trunk/releases/latest).
 
 **By hand:** extract the zip into the folder that holds VISE's `scripts` folder, so that you get `scripts/smart_trunk.luau`. In LarpMoreBetter 0.8 that is the `bin` folder. In 0.9 it can be the main folder, next to `larp.exe`.
 
@@ -88,7 +89,7 @@ To uninstall, delete `scripts/smart_trunk.luau`.
 
 ### Kerosene
 
-Download `SmartTrunk-Kerosene-1.2.1.zip` from the [releases page](https://github.com/jnsdias/smart-trunk/releases/latest) and extract `SmartTrunk.asi` into your `mods` folder, next to `Kerosene.asi`.
+Download `SmartTrunk-Kerosene-1.2.1.zip` from [release 1.2.1](https://github.com/jnsdias/smart-trunk/releases/tag/v1.2.1) and extract `SmartTrunk.asi` into your `mods` folder, next to `Kerosene.asi`.
 
 **In the game:** install it from the [Kerosene Workshop](https://kerosene.gg/workshop/addons/smart-trunk/) (**Main Menu > Workshop**), which also keeps it up to date.
 

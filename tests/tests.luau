@@ -375,6 +375,7 @@ local function world(opts)
     function g.tap(...)
         for _, button in ipairs({ ... }) do g.pad = { [button] = true }; g.run(0.1); g.pad = nil; g.run(0.1) end
     end
+    g.natives = natives
     natives["VISE::_GAME_IMAGE_BASE"] = function() return "0x00007FFD91380000" end
     natives["INVENTORY::_INVENTORY_ADD_ITEM_BY_GUID"] = function(inv, r)
         eq(inv, g.inv); eq(buffer.len(r), 0x50); g.asked = (g.asked or 0) + 1
@@ -437,7 +438,22 @@ local function world(opts)
     end
     natives["0x0A39FD3BB0CC7794"] = function() return (g.back and 1 or 0) + (g.back2 and 1 or 0) end
     natives["0x744F16C49CD74411"] = function(o) return o == g.back or o == g.back2 end
-    natives["PED::_GET_FIRST_ENTITY_PED_IS_CARRYING"] = function() return g.back or string.rep("\0", 16) end
+    natives["PED::_GET_FIRST_ENTITY_PED_IS_CARRYING"] = function() return not g.bag_first and g.hands or g.back or string.rep("\0", 16) end
+    natives["VISE::_GET_TEXT_LABEL"] = function(item, out, size)
+        local words = g.labels and g.labels[item]
+        if not words then return 0 end
+        assert(#words < size); buffer.writestring(out, 0, words); return #words
+    end
+    natives["ENTITY::_GET_CARRIABLE_ENTITY_LIST_FROM_PED"] = function(_, way, slot)
+        eq(slot, 0)
+        local what, at = way == 0 and g.hands or way == 1 and g.back or nil, 0x5000000
+        g.memory = g.memory or {}
+        for i = 0, 0x84, 4 do g.memory[at + i] = 0 end
+        g.memory[at + 8], g.memory[at + 0x10] = what and 1 or 0, 16
+        for i = 0, what and 12 or -1, 4 do g.memory[at + 0x28 + i] = string.unpack("<I4", what .. string.rep(" ", 16), i + 1) end
+        return at
+    end
+    natives["ENTITY::IS_ENTITY_A_PED"] = function(e) return e == g.hands and g.animal == true end
     natives["INVENTORY::_SET_ITEM_FOR_ENTITY"] = function(_, o, guid) g.links = g.links or {}; g.links[o] = at(guid); g.linked = at(guid) end
     local cmd, seq
     seq = 0
@@ -453,7 +469,7 @@ local function world(opts)
             end
             return any and b or nil
         end } or nil,
-        native = { available = function() return true end, handle_valid = function(h) return h == "ped" or h == g.car or table.find(g.near or {}, h) ~= nil end,
+        native = { available = function() return true end, handle_valid = function(h) return h == "ped" or h == g.car or h == g.hands or table.find(g.near or {}, h) ~= nil end,
             call = function(name, _, ...) return natives[name](...) end },
         anim = opts.anim ~= false and {
             has_dict_loaded = function(d)
@@ -1159,6 +1175,177 @@ test("X in the game's own loadout (LB held, slow motion) is the game's", functio
     g.pad = { X = true }; g.scale = nil; g.run(1); eq(#g.words, 0, "still held as the loadout closes: no press"); g.pad = nil; eq(blocked(g), true)
     g.scale = 0.1; g.run(0.1); g.key = true; g.run(0.1); g.key = nil; eq(#g.words, 0, "keyboard"); eq(blocked(g), false); g.scale = nil; eq(blocked(g), true)
     g.tap("X"); g.run(0.3); sees(g, "BOLSAS: 2")
+end)
+
+test("X with an animal or a thing that is no bag in the hands is the game's", function()
+    local X = 0xE3BF959B
+    local function given(g) g.run(0.5); g.blocked = {}; g.tap("X"); g.run(0.3); return not g.blocked[X] and #g.words == 0 end
+    for _, bags in ipairs({ 0, 1 }) do -- also with a bag on the back
+        local g = browsing({ store = { browse = true, closed = false } }, function(g)
+            if bags == 1 then carrying(g, { { COKE, 1 } }) else carrying(g) end
+            g.bag(g.trunk, { { COKE, 4 } })
+        end)
+        g.open = true; g.run(1); g.blocked = {}; g.run(0.3); eq(g.blocked[X], true)
+        g.hands, g.animal = "deer____________", true; eq(given(g), true, "animal")
+        if bags == 1 then
+            g.bag_first = true; eq(given(g), true, "the bag is named first"); g.hands = nil; g.blocked = {}; g.run(0.5); eq(g.blocked[X], true, "only the bag"); g.hands, g.bag_first = "deer____________", nil
+        end
+        if bags == 0 then g.hands, g.animal = "box", false; eq(given(g), true, "thing") end
+        g.hands = nil; g.run(0.5); g.tap("X"); g.run(0.3); sees(g, "BOLSAS: 1")
+    end
+    local g = browsing(); g.hands, g.animal = "deer____________", true; g.run(1); eq(g.prompt, nil, "closed trunk"); g.hands = nil; g.run(1); eq(g.prompt.text, "Bolsas do porta-malas")
+end)
+
+test("an animal in the trunk: on the screen behind the bags, the game's list hands it over", function()
+    local X, GOOSE = 0xE3BF959B, 0xA73CBBBA
+    local function with(bags)
+        return browsing({ store = { browse = true } }, function(g)
+            for _ = 1, bags do g.bag(g.trunk, { { COKE, 4 } }) end
+            g.animal_kept = g.bag(g.trunk, {}); g.animal_kept.item, g.animal_kept.slot = GOOSE, 0x334BDC73
+            g.labels = { [GOOSE] = "Ganso-do-Canadá (Imaculada)" }
+        end)
+    end
+    local g = with(1); g.open = true; g.run(1); g.tap("X"); g.run(0.3); sees(g, "BOLSAS: 1", "ANIMAIS: 1", "GANSO-DO-CANADA", "IMACULADA", "BOLSA 1")
+    g.tap("A", "A"); for _, w in ipairs(g.words) do assert(not string.find(w, "BOLSA 2")) end -- no place for loot
+    g.tap("B", "B", "DPAD_RIGHT", "A"); sees(g, "ANIMAIS: 1") -- nothing to open
+    g.tap("X"); g.run(3); eq(#g.words, 0, "closed"); g.blocked = {}; g.run(0.3); eq(g.blocked[X], nil, "the game's X"); g.tap("X"); eq(#g.words, 0); eq(g.moved, 0)
+    g.hands, g.animal = "goose___________", true; g.run(0.5); table.remove(g.trunk.kids); g.hands = nil; g.run(6); g.tap("X"); g.run(0.3); sees(g, "BOLSAS: 1"); g.tap("B")
+    g = with(0); g.open = true; g.run(1); g.tap("X"); g.run(0.3); sees(g, "BOLSAS: 0", "ANIMAIS: 1")
+    g.labels[GOOSE] = "Гусь (Идеальный)"; g.run(0.3); sees(g, "ANIMAL")
+    g = with(2); g.run(1); eq(#g.trunk.kids, 3); g.click("auto", "toggle", true); g.run(20); eq(#g.trunk.kids, 2, "tidying leaves it alone"); eq(g.trunk.kids[#g.trunk.kids].item == GOOSE or g.trunk.kids[1].item == GOOSE, true)
+end)
+
+-- What lies in the car as the game's memory has it: handles, pools and the parts of entities
+local CARN, GOOSEN = "trunkcar________", "goose___________"
+local function lying(g, at, list)
+    local B = 0x7FFD91380000
+    local function word(text, i) return (string.unpack("<I4", text, i * 4 + 1)) end
+    if at == "all" then
+        g.memory[B + 0x7445E40] = 1; put(g, B + 0x7445E48, 0x300000000)
+        for i = 0, 3 do g.memory[0x300000000 + i * 4] = 0x80808080 end
+        g.memory[0x300000000] = 0x80800000 + 0x48 + 0x54 * 256 -- the marks: lowest 7 bits of the hash of each handle
+        for i, name in ipairs({ CARN, GOOSEN }) do
+            local entry, holder, entity = 0x300000010 + (i - 1) * 24, 0x301000000 + i * 0x100, 0x302000000 + i * 0x1000
+            for k = 0, 3 do g.memory[entry + k * 4] = word(name, k) end
+            put(g, entry + 16, holder); put(g, holder + 0x18, entity)
+            g.memory[entity + 0x9C] = 0x00400000 + i; put(g, entity + 0x10, 0x303000000 + i * 0x100)
+            put(g, 0x303000000 + i * 0x100, 0x304000000); put(g, 0x303000000 + i * 0x100 + 8, 0x303000040 + i * 0x100) -- another extension first
+            for k = 0, 3 do g.memory[0x304000008 + k * 4] = 0x1234 end
+            put(g, 0x303000040 + i * 0x100, 0x305000000 + i * 0x100); put(g, 0x303000048 + i * 0x100, 0)
+            for k = 0, 3 do g.memory[0x305000008 + i * 0x100 + k * 4] = word(name, k) end
+            g.memory[0x306000100 + i * 4] = 0x80000000 + 131072
+        end
+        put(g, B + 0xABBE7C0, 0x306000000); put(g, 0x306000000, 0x302000000); g.memory[0x306000008] = 0x1000; put(g, 0x306000028, 0x306000100); g.memory[0x306000030] = 0x80000000
+        local T = B + 0xABBF3B0
+        g.memory[T + 0x14] = 2; put(g, T + 0x20, 0x307000000); put(g, T + 0x30, 0x307001000); g.memory[T + 0x58] = 0x0000FF * 0 + 0x01 * 256; g.memory[T + 0x5C] = 0
+        put(g, 0x307001000, 0x308000000); put(g, 0x307001008, 0x3000); put(g, 0x307001010, 0x309000000); put(g, 0x307001018, 0x2000)
+        g.memory[0x307000004] = 0xFFFF0000; g.memory[0x307000008] = 0x0000FFFF -- the car holds, the goose is an item
+    end
+    g.memory[0x308000014] = #list
+    for i, ref in ipairs(list) do g.memory[0x308000058 + (i - 1) * 0x90] = ref end
+end
+
+local function handing(opts)
+    local GOOSE = 0xA73CBBBA
+    opts.store = { browse = true, animals = opts.animals }
+    local g = with_cards(opts); g.at = {}
+    g.bag(g.trunk, { { COKE, 4 } })
+    if opts.item then
+        g.kept = g.bag(g.trunk, {}); g.kept.item, g.kept.slot = opts.item, 0x334BDC73
+        function g.link(on) for i, v in ipairs({ 0x80000000, 0, g.kept.id, 0 }) do g.memory[0x309001038 + i * 4 - 4] = on and v or 0 end end
+        g.link(not opts.unlinked)
+    end
+    lying(g, "all", opts.gone and {} or { 0x00400002 })
+    if opts.other_game then g.memory[0x7FFD91380000 + 0x7445E40] = 3 end
+    g.card(1, g.trunk.parent, CARN); table.insert(g.near, GOOSEN)
+    local n = g.natives
+    local is_ped = n["ENTITY::IS_ENTITY_A_PED"]
+    n["ENTITY::IS_ENTITY_A_PED"] = function(e) return e == GOOSEN and not opts.a_box or is_ped(e) end
+    n["ENTITY::GET_ENTITY_MODEL"] = function(e) return e == GOOSEN and "0x19C29F14560B5178" or "model " .. e end
+    n["PED::_GET_PED_DAMAGE_CLEANLINESS"] = function() return opts.clean or 3 end
+    n["0x1B73B694CB0FF758"] = function(_, i) return i == 1 and 0x35682464 or 0 end
+    n["TASK::_REQUEST_CARRIABLE_CONFIG"] = function() end
+    n["TASK::_HAS_REQUESTED_CARRIABLE_CONFIG_LOADED"] = function() return true end
+    n["ENTITY::IS_ENTITY_VISIBLE"] = function() return g.shown == true end
+    n["ENTITY::SET_ENTITY_VISIBLE"] = function(e, on) eq(e, GOOSEN); g.shown = on end
+    n["ENTITY::DELETE_ENTITY"] = function() error("never") end
+    n["ENTITY::GET_CARRIABLE_ENTITY_STATE"] = function() return 7 end
+    g.memory[0x7FFD91380000 + 0x3EA4A85] = 0xFBC36CF7; g.memory[0x7FFD91380000 + 0x3EA4A89] = 0x5C1D1191
+    n["INVENTORY::_INVENTORY_USE_STACKABLE_ITEM"] = function(inv, r)
+        eq(inv, g.inv); eq(g.hands, GOOSEN, "in the hands first"); eq(g.memory[0x308000014], 0, "out of the car first"); g.spent = (g.spent or 0) + 1
+        local kind = buffer.readu32(r, 0) + buffer.readu32(r, 4) * 4294967296
+        eq(g.memory[kind + 0x10], 0xFBC36CF7); eq(buffer.readu32(r, 8), 0x9E01FDAB); eq(buffer.readu32(r, 0x20), g.kept.id); eq(buffer.readu32(r, 0x28), 1)
+        g.remove(g.kept); return 5
+    end
+    n["TASK::TASK_CARRIABLE"] = function(e, config, _, place)
+        eq(e, GOOSEN); eq(config, 0); eq(place, 0); g.given = (g.given or 0) + 1
+        if opts.falls and not g.fell then g.fell = true; g.shown = true; lying(g, "list", {}); return end -- out of the car, not into the hands
+        if g.fell then eq(g.shown, false, "the fall is not seen") end; if opts.lost then lying(g, "list", {}) elseif not opts.slips then g.fell = nil; g.hands, g.animal = GOOSEN, true; lying(g, "list", {}) end
+    end
+    g.open = true; g.run(6); g.tap("X"); g.run(1)
+    return g
+end
+
+test("an animal lying in the car is on the screen, with or without an item, and only once", function()
+    local g = handing({}); sees(g, "BOLSAS: 1", "ANIMAIS: 1")
+    g = handing({ item = 0xA73CBBBA }); sees(g, "BOLSAS: 1", "ANIMAIS: 1")
+    g = handing({ item = 0xA73CBBBA, unlinked = true }); sees(g, "ANIMAIS: 1")
+    g = handing({ item = 0x1234, clean = 2 }); sees(g, "ANIMAIS: 1"); eq(g.store.animals["00001234"], "0x19C29F14560B5178|2", "known by its link")
+    g = handing({ gone = true }); assert(not string.find(table.concat(g.words, "|"), "ANIMAIS")); lying(g, "list", { 0x00400002 }); g.run(2); sees(g, "ANIMAIS: 1")
+    lying(g, "list", { 0x00800002 }); g.run(2); assert(not string.find(table.concat(g.words, "|"), "ANIMAIS"), "an old reference")
+    g = handing({ a_box = true }); assert(not string.find(table.concat(g.words, "|"), "ANIMAIS"))
+end)
+
+test("an animal is handed over by the mod: the very one in the car, no copy, nothing deleted", function()
+    for _, item in ipairs({ false, 0xA73CBBBA, 0x1234 }) do
+        local g = handing({ item = item or nil }); g.tap("DPAD_RIGHT"); g.tap("X"); g.run(6)
+        eq(g.given, 1); eq(g.spent, item and 1 or nil); eq(g.hands, GOOSEN); eq(g.shown, true); eq(#g.trunk.kids, 1); eq(#g.words, 0)
+        g.hands = nil; lying(g, "list", { 0x00400002 }); g.run(3); g.tap("X"); g.run(1); sees(g, "BOLSAS: 1", "ANIMAIS: 1") -- stored again
+        g.tap("DPAD_RIGHT"); g.tap("X"); g.run(6); eq(g.given, 2, "and out again"); eq(g.hands, GOOSEN)
+    end
+end)
+
+test("an animal just stored: its item comes a moment later and is not left behind", function()
+    local g = handing({ item = 0x1234, unlinked = true }); g.link(true); g.run(1); sees(g, "ANIMAIS: 1")
+    g.tap("DPAD_RIGHT"); g.tap("X"); g.run(6); eq(g.given, 1); eq(g.spent, 1); eq(#g.trunk.kids, 1)
+end)
+
+test("an animal that cannot be handed over stays in the trunk", function()
+    local g = handing({ slips = true, item = 0xA73CBBBA }); g.tap("DPAD_RIGHT"); g.tap("X"); g.run(6); eq(g.given, 5); eq(g.spent, nil); eq(#g.trunk.kids, 2); eq(g.shown, false); eq(g.hands, nil)
+    g.tap("X"); g.run(1); sees(g, "ANIMAIS: 1")
+    g = handing({ lost = true }); g.tap("DPAD_RIGHT"); g.tap("X"); g.run(1); eq(g.shown, false); g.run(5); eq(g.given, 5); eq(g.shown, true, "on the ground: never left hidden")
+    g = handing({ falls = true }); g.tap("DPAD_RIGHT"); g.tap("X"); g.run(3); eq(g.given, 2, "once more, then never again"); eq(g.hands, GOOSEN); eq(g.shown, true)
+    g = handing({ other_game = true, item = 0xA73CBBBA }); sees(g, "ANIMAIS: 1"); g.tap("DPAD_RIGHT"); g.tap("X"); g.run(6); eq(g.given, nil, "the game's list"); eq(#g.trunk.kids, 2)
+end)
+
+test("the mod learns which animal an item is when it is stored or taken out", function()
+    local E = "goose___________"
+    for _, way in ipairs({ "stored", "taken" }) do
+        local g = browsing(nil, function(g) g.bag(g.trunk, { { COKE, 4 } }); if way == "taken" then g.kept = g.bag(g.trunk, {}); g.kept.item = 0x1234 end end)
+        g.natives["ENTITY::GET_ENTITY_MODEL"] = function(e) return e == E and "0xF16C7BAD00000001" or "model " .. e end
+        g.natives["PED::_GET_PED_DAMAGE_CLEANLINESS"] = function() return 2 end
+        g.open = true; g.run(3); eq(g.store.animals, nil)
+        g.hands, g.animal = E, true
+        if way == "stored" then g.run(1); g.hands = nil; local k = g.bag(g.trunk, {}); k.item = 0x1234 else g.remove(g.kept) end
+        g.run(5); eq(g.store.animals and g.store.animals["00001234"], "0xF16C7BAD00000001|2", way)
+    end
+end)
+
+test("X right after walking up to the open trunk is ours", function()
+    local g = browsing({ store = { browse = true, closed = false } }); g.open = true; g.y = -8; g.run(3)
+    g.blocked = {}; g.y = nil; g.run(0.1); eq(g.blocked[0xE3BF959B], true); g.tap("X"); g.run(0.2); sees(g, "BOLSAS: 2")
+    g = browsing(); g.y = -8; g.run(3); g.y = nil; g.run(0.3); eq(g.prompt, nil, "the prompt still waits"); g.run(0.6); eq(g.prompt.text, "Bolsas do porta-malas")
+end)
+
+test("X right after loading waits for the bags, the game does not get it", function()
+    local g = with_cards({ store = { browse = true } }); g.at = {}; g.open = true; g.bag(g.trunk, { { COKE, 4 } }); g.card(1, g.trunk.parent, "mine")
+    local many = g.add(g.trunk.parent.parent.parent, 0x7777); for _ = 1, 3000 do g.add(many, 0x7778) end -- much to read
+    for _ = 1, 200 do g.run(0.05); if g.blocked and g.blocked[0xE3BF959B] then break end end
+    eq(#g.words, 0); g.pad = { X = true }; g.run(0.1); g.pad = nil; eq(#g.words, 0, "not read yet"); g.blocked = {}; g.run(0.1); eq(g.blocked[0xE3BF959B], true)
+    g.run(8); sees(g, "BOLSAS: 1"); g.tap("B"); g.run(3); eq(#g.words, 0, "only once")
+    -- away from the trunk they are read as well, so that nothing has to wait there
+    g = with_cards({ store = { browse = true } }); g.at = {}; g.open = true; g.y = -8; g.bag(g.trunk, { { COKE, 4 } }); g.card(1, g.trunk.parent, "mine"); g.run(8)
+    g.y = nil; g.run(0.1); g.tap("X"); g.run(0.2); sees(g, "BOLSAS: 1")
 end)
 
 test("store: every space of the trunk is used, in a trunk of 2, 4, 6, 8 or 10", function()
