@@ -25,6 +25,7 @@ struct Game {
     bool pressed = false;
     uint32_t state = 0;
     KeroPadStateV1 pad = {};
+    float scale = 1;
     std::vector<std::string> notices, logs;
     std::map<uint64_t, std::vector<uint8_t>> memory;
     std::string folder;
@@ -199,6 +200,7 @@ uint64_t* nativeCall() {
     case TASK_CARRIABLE: arguments(7), assert(uint32_t(a[5]) == (game.on_body.empty() ? 0x831E3BE5 : 0xC9843C43)), game.on_body.push_back(a[0]); break;
     case DISABLE_CONTROL_ACTION: arguments(3); break;
     case SET_INPUT_EXCLUSIVE: arguments(2), game.list_ours |= uint32_t(a[1]) == LIST_CONTROL, game.pause_ours |= uint32_t(a[1]) == PAUSE_CONTROLS[0]; break;
+    case GET_SCRIPT_TIME_SCALE: arguments(0), answer(game.scale); break;
     case IS_CONTROL_JUST_PRESSED: arguments(2), answer(int(game.keys.count(VK_SPACE))); break;
     case SET_HUD_ENABLED: arguments(1), game.hud_on = a[0] != 0; break;
     case SET_SHOW_MINIMAP_OVERRIDE: arguments(1); break;
@@ -346,7 +348,7 @@ void world() {
     game.add(wardrobe, 1);
     cars = game.add(root, ITEM_CARS);
     car = game.add(cars, 0x77);
-    trunk = game.add(car, ITEM_SIX_SPACES, SLOT_TRUNK);
+    trunk = game.add(car, 0xD9F82267, SLOT_TRUNK);
     carried = game.add(jason, ITEM_CARRIED, SLOT_CARRIED);
     bag(carried, {{COKE, 1}});
     bag(carried, {{COKE, 1}});
@@ -688,12 +690,28 @@ int main(int, char** args) {
     test("X at the open trunk opens it, the game is kept away, B gives everything back", [] {
         bag(trunk, {{COKE, 3}}), bag(trunk, {{COKE, 6}, {NOTES, 2}});
         open_screen();
-        CHECK(sees("BAG 1") && sees("BAGS: 2") && sees("6X COCAINE") && sees("85%") && sees("$6,000") && sees("$3,000"));
+        CHECK(sees("BAG 1") && sees("BAGS: 2") && sees("6X COCAINE") && !sees("%") && !sees("FULL") && sees("$6,000") && sees("$3,000"));
         CHECK(game.still && game.cams == 1 && !game.hud_on && !game.controls && game.captured == 11 && game.pause_ours && game.list_ours);
         tap(KEROSENE_PAD_B);
         CHECK(!g->screen.is_open && all_back());
         run_for(1);
         CHECK(!game.captured && !game.pause_ours && g->x_ours);
+    });
+    test("X in the game's own loadout (LB held, slow motion) is the game's", [] {
+        bag(trunk, {{COKE, 3}});
+        load(), option(1, 1), game.lid = 1, run_for(3);
+        CHECK(g->x_ours);
+        const auto given = [] { return game.list_ours = false, run_for(0.1), !game.list_ours && !g->x_ours && !g->screen.is_open; };
+        game.pad.buttons = KEROSENE_PAD_LB;
+        CHECK(given());
+        game.scale = 0.1f, game.pad.buttons = KEROSENE_PAD_LB | KEROSENE_PAD_X;
+        CHECK(given());
+        game.scale = 1, game.pad.buttons = KEROSENE_PAD_X, run_for(1);
+        CHECK(!g->screen.is_open);
+        game.pad.buttons = 0, game.scale = 0.1f, run_for(0.1), game.keys.insert(VK_SPACE);
+        CHECK(given());
+        game.keys.clear(), game.scale = 1, run_for(0.1), tap(KEROSENE_PAD_X);
+        CHECK(g->screen.is_open);
     });
     test("off by default, and only at the open trunk", [] {
         bag(trunk, {{COKE, 3}});
@@ -705,6 +723,23 @@ int main(int, char** args) {
         CHECK(prompt() == "Trunk bags");
         press(), run_for(0.2);
         CHECK(g->screen.is_open);
+    });
+    test("a bag nothing more fits into is called full", [] {
+        bag(trunk, {{COKE, 8}});
+        open_screen();
+        CHECK(sees("FULL"));
+    });
+    test("in order again after every change, still at the same bag and target", [] {
+        const int a = bag(trunk, {{COKE, 5}}), c = bag(trunk, {{COKE, 3}}), d = bag(trunk, {{COKE, 2}});
+        open_screen();
+        const auto in = [](int b) { return game.nodes[game.nodes[b].kids[0]].quantity; };
+        tap(KEROSENE_PAD_A), tap(KEROSENE_PAD_A), tap(KEROSENE_PAD_DOWN), tap(KEROSENE_PAD_DOWN);
+        for (int i = 0; i < 3; ++i) tap(KEROSENE_PAD_A), run_for(2);  // d passes c on the way
+        CHECK(in(a) == 2 && in(c) == 3 && in(d) == 5);
+        tap(KEROSENE_PAD_B), tap(KEROSENE_PAD_B);
+        std::string all;
+        for (const std::string& t : game.texts) all += t + "|";
+        CHECK(sees("2X COCAINE") && all.find(" $5,000|") < all.find(" $3,000|") && all.find(" $3,000|") < all.find(" $2,000|") && sees(" $2,000"));
     });
     test("moving some of the loot into another bag", [] {
         const int a = bag(trunk, {{COKE, 6}}), b = bag(trunk, {{COKE, 1}});
@@ -757,6 +792,20 @@ int main(int, char** args) {
         open_screen();
         tap(KEROSENE_PAD_X), run_for(9);
         CHECK(bags_in(trunk) == 1 && game.transfers == 0 && said("could not be taken") && !g->screen.busy);
+    });
+    test("every space of the trunk is used, in a trunk of 2, 4, 6, 8 or 10", [] {
+        for (const auto& [item, room] : std::initializer_list<std::pair<uint32_t, int>>{{0x37055C7C, 2}, {0x53511513, 4}, {0xD9F82267, 6}, {0x151E18AE, 8}, {0xC6986959, 10}, {0x1234, 2}}) {
+            game.nodes[trunk].item = item;
+            std::vector<Record> inside;
+            Record it;
+            it.item = item;
+            for (int i = 0; i < room; ++i) {
+                CHECK(free_space(it, inside) == SPACES[i]);
+                Record bag{};
+                bag.slot = SPACES[i], inside.push_back(bag);
+            }
+            CHECK(free_space(it, inside) == 0);
+        }
     });
     test("an empty trunk: the carried bags can be stored", [] {
         open_screen();

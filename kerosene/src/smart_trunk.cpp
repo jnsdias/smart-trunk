@@ -24,7 +24,7 @@
 
 #define ADDON_ID "io.github.jnsdias.smart-trunk"
 #define ADDON_NAME "Smart Trunk"
-#define ADDON_VERSION "1.2.0"
+#define ADDON_VERSION "1.2.1"
 
 using core::Bag;
 using core::Guid;
@@ -65,9 +65,11 @@ constexpr uint32_t SLOT_TRUNK = 0x23C538BE;
 constexpr uint32_t SLOT_CARRIED = 0x5E21B84F;  // where the bags of a character are
 constexpr uint32_t CARRY_SLOTS[] = {0x2A0DE6F6, 0x42ED18B0};
 constexpr uint32_t ITEM_PLAIN_BAG = 0x8C703474;
-// slotid_trunk_slot_0 to _5: each space of a trunk is a slot of its own. A trunk has two or six of them.
-constexpr uint32_t SPACES[] = {0x4161789E, 0x334BDC73, 0x56FC23D3, 0x487186BE, 0x7A26EA28, 0x69D54985};
-constexpr uint32_t ITEM_SIX_SPACES = 0xD9F82267;
+// slotid_trunk_slot_0 to _9: each space of a trunk is a slot of its own. How many there are is told by the item of the
+// trunk, vehicle_trunk_storage_2 to _10.
+constexpr uint32_t SPACES[] = {0x4161789E, 0x334BDC73, 0x56FC23D3, 0x487186BE, 0x7A26EA28, 0x69D54985,
+    0x0082F6E2, 0xF2B8DB4E, 0xA4F5BFC9, 0xB566E0AB};
+constexpr uint32_t HOW_MANY[][2] = {{0x37055C7C, 2}, {0x53511513, 4}, {0xD9F82267, 6}, {0x151E18AE, 8}, {0xC6986959, 10}};
 
 // ---- A carried bag: an object on the character, linked with the item ----
 constexpr uint64_t BAG_MODEL = 0xCC8B2EC5037E818D;
@@ -81,6 +83,7 @@ constexpr uint32_t LOOK_CONTROLS[] = {0xA987235F, 0xD2047988};     // INPUT_LOOK
 constexpr uint32_t HUD_CONTROLS[] = {0xCF8A4ECA, 0x0F39B3D4, 0x5FEF1B6D, 0xCF0B11DE, 0x51AA7A35};  // reveal HUD, radar
 constexpr float POINTER_SPEED = 700;  // units for one radian the mouse turned the camera
 constexpr uint32_t BUTTON_X = 0x4000;
+constexpr float SLOW = 0.5f;  // the game's loadout: 0.1
 
 // ---- Natives, by the names in ViceHook's natives.h ----
 enum Native : uint64_t {
@@ -126,6 +129,7 @@ enum Native : uint64_t {
     DISABLE_CONTROL_ACTION = 0xF863094301664992,
     SET_INPUT_EXCLUSIVE = 0x11D6124E121B891A,
     IS_CONTROL_JUST_PRESSED = 0xE224B6D0A7FBE8EF,
+    GET_SCRIPT_TIME_SCALE = 0xAC6FA54338A21472,
     SET_HUD_ENABLED = 0xE51744387071BD00,
     SET_SHOW_MINIMAP_OVERRIDE = 0xA1EA197B49682366,
     CONTROLS_OFF = 0x72B00F2F7F2ACB0B,  // the game counts: exactly one back for each
@@ -143,7 +147,7 @@ enum Native : uint64_t {
 };
 constexpr Native NEEDED_FOR_SCREEN[] = {GET_VEHICLE_DOOR_ANGLE_RATIO, INVENTORY_ADD_ITEM_BY_GUID, SET_ITEM_FOR_ENTITY, GET_ITEM_OF_ENTITY,
     FIRST_ENTITY_PED_IS_CARRYING, BAGS_CARRIED, DELETE_ENTITY, SET_ENTITY_AS_MISSION_ENTITY, REQUEST_CARRIABLE_CONFIG, HAS_CARRIABLE_CONFIG_LOADED,
-    TASK_CARRIABLE, DISABLE_CONTROL_ACTION, SET_INPUT_EXCLUSIVE, IS_CONTROL_JUST_PRESSED, SET_HUD_ENABLED, SET_SHOW_MINIMAP_OVERRIDE, CONTROLS_OFF,
+    TASK_CARRIABLE, DISABLE_CONTROL_ACTION, SET_INPUT_EXCLUSIVE, IS_CONTROL_JUST_PRESSED, GET_SCRIPT_TIME_SCALE, SET_HUD_ENABLED, SET_SHOW_MINIMAP_OVERRIDE, CONTROLS_OFF,
     CONTROLS_ON, GET_GAMEPLAY_CAM_COORD, GET_GAMEPLAY_CAM_ROT, GET_GAMEPLAY_CAM_FOV, CREATE_CAMERA_WITH_PARAMS, SET_CAM_ACTIVE, RENDER_SCRIPT_CAMS,
     DESTROY_CAM, GET_CAM_RELATIVE_HEADING, GET_CAM_RELATIVE_PITCH, SET_CAM_RELATIVE_HEADING_AND_PITCH};
 constexpr Native NEEDED[] = {PLAYER_PED_ID, IS_PED_ON_FOOT, DOES_ENTITY_EXIST, GET_ENTITY_COORDS, GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS,
@@ -336,7 +340,6 @@ struct Mod {
     bool screen_ok = true;
     Guid screen_place;
     int screen_seen = 0;
-    std::map<Guid, size_t> numbers;  // the bags keep their numbers until the screen is opened again
     std::map<uint32_t, double> prices;  // 0: not known
     Moving moving;
     bool has_x = false, x_was = true, x_ours = false;
@@ -1342,12 +1345,15 @@ void show_bag() {
 
 uint32_t free_space(const Record& trunk, const std::vector<Record>& inside) {  // 0: none
     std::set<uint32_t> used;
-    bool many = trunk.item == ITEM_SIX_SPACES;
+    int many = 2;
+    for (const auto& [item, n] : HOW_MANY)
+        if (trunk.item == item) many = int(n);
     for (const Record& child : inside) {
         used.insert(child.slot);
-        many = many || std::find(SPACES + 2, SPACES + 6, child.slot) != SPACES + 6;
+        const int at = int(std::find(std::begin(SPACES), std::end(SPACES), child.slot) - std::begin(SPACES));
+        if (at < int(std::size(SPACES))) many = std::max(many, at + 1);  // a kind of trunk not known here
     }
-    for (int i = 0; i < (many ? 6 : 2); ++i)
+    for (int i = 0; i < many; ++i)
         if (!used.count(SPACES[i])) return SPACES[i];
     return 0;
 }
@@ -1738,8 +1744,8 @@ std::string loot_name(uint32_t item) {
     return name;
 }
 
-// Several records of the same loot are one row. The most valuable first, as in the game's own list; the bags keep their
-// places, and so their numbers, until the screen is opened again.
+// Several records of the same loot are one row. The most valuable first, as in the game's own list, and in order
+// again after every change.
 std::vector<screen::Shown> bags_shown() {
     std::vector<screen::Shown> list;
     for (const Bag& bag : g->snapshot) {
@@ -1757,12 +1763,6 @@ std::vector<screen::Shown> bags_shown() {
         list.push_back(std::move(b));
     }
     std::stable_sort(list.begin(), list.end(), [](const screen::Shown& x, const screen::Shown& y) { return x.worth > y.worth; });
-    const auto number = [](const screen::Shown& b) {
-        const auto at = g->numbers.find(b.bag.id);
-        return at == g->numbers.end() ? size_t(1000000) : at->second;
-    };
-    std::stable_sort(list.begin(), list.end(), [&](const screen::Shown& x, const screen::Shown& y) { return number(x) < number(y); });
-    for (const screen::Shown& b : list) g->numbers.try_emplace(b.bag.id, g->numbers.size());
     return list;
 }
 
@@ -1834,7 +1834,6 @@ void wait_for_it() {  // the work goes on behind the screen, then the bags are r
 void show_screen(const Guid& place) {
     g->screen_place = place;
     g->screen_seen = g->snapshots;
-    g->numbers.clear();
     g->moving = Moving();
     screen::Host h;
     h.bags = bags_shown;
@@ -1959,7 +1958,10 @@ void update_x() {
     const bool down = g->api->pad_state(g->api->context, &pad) == KEROSENE_OK && ((pad.buttons | pad.pressed) & BUTTON_X) != 0;
     bool pressed = down && !g->x_was;
     g->x_was = down;
-    const bool ours = g->has_x && g->at_trunk && !g->has_taking && !g->screen.is_open && can_browse(g->x_place) && g->menu_closed_for >= AFTER_MENU;
+    bool ours = g->has_x && g->at_trunk && !g->has_taking && !g->screen.is_open && can_browse(g->x_place) && g->menu_closed_for >= AFTER_MENU;
+    // The game's own loadout is there while LB is held, in slow motion, and its X puts the long guns away. The slow
+    // motion tells it on the keyboard as well.
+    if (ours) ours = !(pad.buttons & KEROSENE_PAD_LB) && !(vh::invoke<float>(GET_SCRIPT_TIME_SCALE) < SLOW);
     if (ours != g->x_ours) log("X at the trunk: %s", ours ? "ours" : "the game's");
     g->x_ours = ours;
     if (!ours) return;

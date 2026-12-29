@@ -1,4 +1,4 @@
--- Smart Trunk 1.2.0 for VISE (Luau, GTA VI 1.0.2.1)
+-- Smart Trunk 1.2.1 for VISE (Luau, GTA VI 1.0.2.1)
 --
 -- Behind your car, trunk open or closed, A (Cross) packs the loot in that trunk into as few bags as possible. The prompt
 -- is dark while there is nothing to tidy. Bags you carry are left alone.
@@ -82,7 +82,7 @@ local TEXTS = {
         not_taken = "The loot could not be taken.", not_all_taken = "Not all of the loot could be taken.",
         taken_back = "The bag could not be made. The loot is back in the trunk.",
         bag_hidden = "The loot is in a bag you carry, but the bag cannot be seen.",
-        no_room = "No room", empty = "The trunk is empty",
+        no_room = "No room", full = "Full", empty = "The trunk is empty",
         other = "Unknown item",
         list_failed = "The screen of the bags failed",
         shortcut = "Controller shortcut",
@@ -124,7 +124,7 @@ local TEXTS = {
         not_taken = "Não foi possível pegar o saque.", not_all_taken = "Não foi possível pegar todo o saque.",
         taken_back = "Não foi possível criar a bolsa. O saque voltou para o porta-malas.",
         bag_hidden = "O saque está em uma bolsa que você carrega, mas ela não aparece.",
-        no_room = "Sem espaço", empty = "Porta-malas vazio",
+        no_room = "Sem espaço", full = "Cheia", empty = "Porta-malas vazio",
         other = "Item desconhecido",
         list_failed = "A tela das bolsas falhou",
         shortcut = "Atalho do controle",
@@ -1545,17 +1545,18 @@ local function item_of(thing)
     return ok and guid_text(guid, 0) or nil
 end
 
--- slotid_trunk_slot_0 to _5: each space of a trunk is a slot of its own. A trunk has two or six of them.
-local SPACES = { 0x4161789E, 0x334BDC73, 0x56FC23D3, 0x487186BE, 0x7A26EA28, 0x69D54985 }
-local SIX_SPACES = 0xD9F82267 -- the item of a trunk with six
+-- slotid_trunk_slot_0 to _9: each space of a trunk is a slot of its own. How many there are is told by the item of the
+-- trunk, vehicle_trunk_storage_2 to _10.
+local SPACES = { 0x4161789E, 0x334BDC73, 0x56FC23D3, 0x487186BE, 0x7A26EA28, 0x69D54985, 0x0082F6E2, 0xF2B8DB4E, 0xA4F5BFC9, 0xB566E0AB }
 
 local function free_space(trunk, inside)
-    local used, many = {}, trunk ~= nil and trunk.item == SIX_SPACES
+    local HOW_MANY = { [0x37055C7C] = 2, [0x53511513] = 4, [0xD9F82267] = 6, [0x151E18AE] = 8, [0xC6986959] = 10 }
+    local used, many = {}, trunk and HOW_MANY[trunk.item] or 2
     for _, child in ipairs(inside) do
         used[child.slot] = true
-        many = many or (table.find(SPACES, child.slot) or 0) > 2
+        many = math.max(many, table.find(SPACES, child.slot) or 0) -- a kind of trunk not known here
     end
-    for i = 1, many and 6 or 2 do
+    for i = 1, many do
         if not used[SPACES[i]] then
             return SPACES[i]
         end
@@ -2024,9 +2025,7 @@ local function by_worth(list)
     end)
 end
 
--- On the screen: several records of the same loot are one row. The bags keep their places, and so their numbers, until
--- the screen is opened again.
-local places = {}
+-- On the screen: several records of the same loot are one row. In order again after every change.
 local function rows_in(place)
     local bags = {}
     for _, bag in ipairs(bags_in(place)) do
@@ -2051,14 +2050,6 @@ local function rows_in(place)
         table.insert(bags, setmetatable({ stacks = rows, worth = sum }, { __index = bag }))
     end
     by_worth(bags)
-    if next(places) then
-        table.sort(bags, function(a, b)
-            return (places[a.id] or 2000 + a.at) < (places[b.id] or 2000 + b.at)
-        end)
-    end
-    for i, bag in ipairs(bags) do
-        places[bag.id] = places[bag.id] or 1000 + i
-    end
     return bags
 end
 
@@ -2198,7 +2189,6 @@ local function show_screen(place)
         })
     end
     screen.place = place
-    places = {}
     screen.seen = snapshot
     moving = nil
     screen:open()
@@ -2273,6 +2263,13 @@ local function update_x()
     end
     local ours = not prompt_off and not fault and at_trunk
         and not taking and not (screen and screen.is_open) and can_browse(x_place)
+    -- The game's own loadout is there while LB is held, in slow motion (0.1), and its X puts the long guns away. The slow
+    -- motion tells it on the keyboard as well.
+    if ours then
+        local ok, held = pcall(vise.input.pad_is_down, "LB")
+        local read, scale = pcall(vise.native.call, "MISC::_GET_SCRIPT_TIME_SCALE", "->f32")
+        ours = not (ok and held == true) and not (read and type(scale) == "number" and scale < 0.5)
+    end
     if ours ~= x_ours then
         x_ours = ours
         log("X at the trunk: " .. (ours and "ours" or "the game's"))
@@ -2707,4 +2704,4 @@ if vise.on_unload then
         end
     end)
 end
-log("1.2.0 loaded")
+log("1.2.1 loaded")

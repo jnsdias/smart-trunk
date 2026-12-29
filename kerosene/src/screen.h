@@ -88,7 +88,7 @@ struct Input {
 
 // ---- The screen -----------------------------------------------------------------------------------------------------
 
-constexpr uint32_t LIGHT = 0xE9E5E2F0, INK = 0x26232EFF, DARK = 0x2C2838F5, WHITE = 0xF9F9F9FF, GREY = 0x7A7582FF, WARM = 0xFFB080FF, PALE = 0xCDCAD6FF;
+constexpr uint32_t LIGHT = 0xE9E5E2F0, INK = 0x26232EFF, DARK = 0x2C2838F5, WHITE = 0xF9F9F9FF, GREY = 0x7A7582FF, PALE = 0xCDCAD6FF;
 constexpr uint32_t EDGE = 0x020204FF, KEY_INK = 0x1C1C21FF;
 constexpr float HEIGHT = 1080, X0 = 110, TOP = 250, GAP = 18, LINE = 58;
 constexpr int CARDS = 6, ROWS_SHOWN = 7, FEW = 5, PLACES = 7;  // at once; FEW rows of loot beside the places it can go to
@@ -110,7 +110,7 @@ inline std::string capitals(const std::string& text) {  // also á to þ
     }
     return out;
 }
-inline std::string percent(double fill) { return fill < 0 ? "?" : form("%.0f%%", fill * 100); }
+constexpr double FULL = 0.982;  // not even a piece of jewelry fits (0.019)
 
 struct Place {  // where loot can go: along with the player (no bag), or into another bag of the trunk
     int bag = -1;
@@ -177,7 +177,8 @@ public:
     void refresh() {
         const Guid at = bag < int(bags.size()) ? bags[bag].bag.id : Guid{};
         const uint32_t item = bag < int(bags.size()) && row < int(bags[bag].rows.size()) ? bags[bag].rows[row].item : 0;
-        read();
+        const Guid target = phase == TO && places[to].bag >= 0 ? bags[places[to].bag].bag.id : Guid{};
+        read();  // maybe in another order: stay at the same bag, loot and target
         const auto same = std::find_if(bags.begin(), bags.end(), [&](const Shown& b) { return b.bag.id == at; });
         if (same == bags.end()) {
             bag = std::clamp(bag, 0, std::max(int(bags.size()) - 1, 0));
@@ -198,6 +199,8 @@ public:
             return;
         }
         list_places();
+        for (int i = 0; i < int(places.size()); ++i)
+            if (places[i].bag >= 0 && bags[places[i].bag].bag.id == target) to = i;
         n = std::clamp<int64_t>(n, 1, loot->quantity);
     }
 
@@ -329,6 +332,7 @@ private:
     }
     // y is the top of the capitals, cap their height
     void text(const std::string& words, float x, float y, float cap, uint32_t color, uint32_t align = KEROSENE_TEXT_LEFT, float most = 0) {
+        if (words.empty()) return;
         KeroTextStyleV1 s = style(cap, color, align | (most > 0 ? KEROSENE_TEXT_ELLIPSIS : 0));
         s.max_width = most;
         api->draw_text_ex(api->context, x, y + cap / 2, capitals(words).c_str(), &s);
@@ -356,10 +360,14 @@ private:
         }
         return money(sum);
     }
-    void bar(float x, float y, float w, float h, double fill) {
+    // Next to the number of a bag: the bar tells the rest
+    std::string level(double fill) const { return fill < 0 ? "?" : fill > FULL ? t->full : ""; }
+    void bar(float x, float y, float w, float h, double fill, double more = 0) {
         rect(x, y, w, h, INK);
         rect(x + 2, y + 2, w - 4, h - 4, 0xD6D1CEFF);
-        rect(x + 2, y + 2, (w - 4) * float(std::clamp(fill, 0.0, 1.0)), h - 4, INK);
+        const float full = (w - 4) * float(std::clamp(fill, 0.0, 1.0));
+        rect(x + 2, y + 2, full, h - 4, INK);
+        if (more > 0) rect(x + 2 + full, y + 2, std::min((w - 4) * float(more), w - 4 - full), h - 4, 0xD9743CFF);
     }
 
     std::string key_name(Action a) const {
@@ -438,10 +446,9 @@ private:
             if (on) rect(x, at, w, 56, DARK);
             else if (i > first) rect(x + 18, at, w - 36, 1.5f, 0x00000026);
             const uint32_t color = on ? WHITE : INK;
-            text(form("%lldx %s", (long long)r.quantity, host.name(r.item).c_str()), x + 20, at + 18, 21, color, KEROSENE_TEXT_LEFT, w - 280);
-            const double price = host.price(r.item), size = core::size_of(r.item);
-            if (price > 0) text(money(price * double(r.quantity)), x + w - 110, at + 18, 21, color, KEROSENE_TEXT_RIGHT);
-            text(size > 0 ? percent(size * double(r.quantity)) : "?", x + w - 20, at + 18, 21, on ? WHITE : GREY, KEROSENE_TEXT_RIGHT);
+            text(form("%lldx %s", (long long)r.quantity, host.name(r.item).c_str()), x + 20, at + 18, 21, color, KEROSENE_TEXT_LEFT, w - 200);
+            const double price = host.price(r.item);
+            if (price > 0) text(money(price * double(r.quantity)), x + w - 20, at + 18, 21, color, KEROSENE_TEXT_RIGHT);
         }
         if (count > rows) text(form("%d/%d", chosen >= 0 ? chosen + 1 : rows, count), x + w - 20, y + float(rows) * LINE + 10, 15, GREY, KEROSENE_TEXT_RIGHT);
     }
@@ -473,7 +480,7 @@ private:
             rect(x, y, w, 72, on ? DARK : 0x565261F0);
             rect(x, y + 72, w, 102, on ? 0xE9E5E2FF : 0xC8C4C2D9);
             text(form(t->bag, i + 1), x + 16, y + 26, 22, WHITE);
-            text(percent(fill), x + w - 16, y + 26, 22, fill > 1.0001 ? WARM : WHITE, KEROSENE_TEXT_RIGHT);
+            text(level(fill), x + w - 16, y + 26, 22, WHITE, KEROSENE_TEXT_RIGHT);
             bar(x + 16, y + 92, w - 32, 18, fill);
             text(worth(i), x + 16, y + 133, 21, INK);
         }
@@ -493,7 +500,7 @@ private:
         text(name + state(), X0, 176, 20, PALE);
         rect(X0, TOP, w, 72, DARK);
         text(name + "   " + price_of_all, X0 + 20, TOP + 24, 26, WHITE);
-        text(percent(fill), X0 + w - 20, TOP + 24, 26, fill > 1.0001 ? WARM : WHITE, KEROSENE_TEXT_RIGHT);
+        text(level(fill), X0 + w - 20, TOP + 24, 26, WHITE, KEROSENE_TEXT_RIGHT);
         rect(X0, TOP + 72, w, 66 + float(std::min(count, rows)) * LINE + 12 + (count > rows ? 24 : 0), LIGHT);
         bar(X0 + 20, TOP + 94, w - 40, 22, fill);
         draw_rows(X0, TOP + 138, w, row, rows);
@@ -525,7 +532,7 @@ private:
             const uint32_t color = fits ? on ? WHITE : INK : on ? 0xA09BA8FF : GREY;
             text(p.bag >= 0 ? form(t->bag, p.bag + 1) : t->take, x + 20, y + 18, 21, color);
             std::string words = t->no_room;
-            if (fits && p.bag >= 0) words = percent(p.fill + p.size * double(n));
+            if (fits && p.bag >= 0) words = "", bar(x + w - 180, y + 19, 160, 18, p.fill, p.size * double(n));  // how full it would be
             else if (fits) words = n <= p.room.carried ? t->carried_bag : p.room.carried > 0 ? t->carried_new : n <= p.room.one ? t->new_bag : t->two_new;
             else if (p.bag < 0 && p.room.both && p.most <= 0) words = t->hands_full;
             text(words, x + w - 20, y + 18, 21, color, KEROSENE_TEXT_RIGHT);

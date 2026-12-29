@@ -6,7 +6,7 @@ local Screen = {}
 Screen.__index = Screen
 
 local LIGHT, INK, DARK = { 233, 229, 226, 0.94 }, { 38, 35, 46, 1 }, { 44, 40, 56, 0.96 }
-local WHITE, GREY, WARM = { 249, 249, 249, 1 }, { 122, 117, 130, 1 }, { 255, 176, 128, 1 }
+local WHITE, GREY = { 249, 249, 249, 1 }, { 122, 117, 130, 1 }
 local LEFT, TOP, GAP = 110, 250, 18
 local CARDS, ROWS, FEW, PLACES = 6, 7, 5, 7 -- shown at once; FEW rows of loot beside the places it can go to
 -- VISE makes a picture of letters its font lacks and, when another one comes up, deletes the old picture while the game
@@ -104,7 +104,7 @@ local function index_of(list, id, get)
     return nil
 end
 
--- The bags were read again: stay at the same bag and loot if they are still there
+-- The bags were read again, maybe in another order: stay at the same bag, loot and target if they are still there
 function Screen:refresh()
     local bag = self.bags[self.bag]
     local loot = bag and bag.stacks[self.row]
@@ -121,7 +121,10 @@ function Screen:refresh()
     self.row = row or math.clamp(self.row, 1, #now.stacks)
     if self.phase == "to" then
         if row then
+            local target = self.places[self.to]
+            target = target and target.bag and target.bag.id
             self:list_places()
+            self.to = target and index_of(self.places, target, function(p) return p.bag and p.bag.id end) or self.to
             self.n = math.clamp(self.n, 1, now.stacks[self.row].quantity)
         else
             self.phase = "loot"
@@ -265,11 +268,17 @@ end
 
 -- ---- Drawing ----
 
-local function percent(f)
-    return f and string.format("%.0f%%", f * 100) or "?"
+local FULL = 0.982 -- not even a piece of jewelry fits (0.019)
+
+-- Next to the number of a bag: the bar tells the rest
+function Screen:level(f)
+    return not f and "?" or f > FULL and self.T.full or ""
 end
 
 function Screen:text(words, x, y, cap, color, align, width, face)
+    if words == "" then
+        return 0
+    end
     face = face or "condensed"
     local D = self.kit.draw
     local text, marks = plain(words)
@@ -402,13 +411,11 @@ function Screen:draw_loot(bag, x, y, w, chosen, rows)
             D.rect(x + 18, at, w - 36, 1.5, { 0, 0, 0, 0.15 })
         end
         local color = on and WHITE or INK
-        self:text(string.format("%.0fx %s", s.quantity, api.name(s.item)), x + 20, at + 18, 21, color, "left", w - 280)
+        self:text(string.format("%.0fx %s", s.quantity, api.name(s.item)), x + 20, at + 18, 21, color, "left", w - 200)
         local price = api.price(s.item)
         if price then
-            self:text(api.money(price * s.quantity), x + w - 110, at + 18, 21, color, "right")
+            self:text(api.money(price * s.quantity), x + w - 20, at + 18, 21, color, "right")
         end
-        local size = api.size(s.item)
-        self:text(size and size > 0 and percent(size * s.quantity) or "?", x + w - 20, at + 18, 21, on and WHITE or GREY, "right")
     end
     if #bag.stacks > rows then
         self:text(string.format("%d/%d", (chosen or rows), #bag.stacks), x + w - 20, y + rows * 58 + 10, 15, GREY, "right")
@@ -431,7 +438,7 @@ function Screen:draw_cards()
         D.rect(x, y, w, 72, on and DARK or { 86, 82, 97, 0.94 })
         D.rect(x, y + 72, w, 102, on and { 233, 229, 226, 1 } or { 200, 196, 194, 0.85 })
         self:text(string.format(T.bag, i), x + 16, y + 26, 22, WHITE)
-        self:text(percent(f), x + w - 16, y + 26, 22, f and f > 1.0001 and WARM or WHITE, "right")
+        self:text(self:level(f), x + w - 16, y + 26, 22, WHITE, "right")
         self:bar(x + 16, y + 92, w - 32, 18, f)
         local worth = self:worth({ bag })
         if worth then
@@ -503,7 +510,7 @@ function Screen:draw_bags(on_top)
     D.rect(LEFT, TOP, w, 72, DARK)
     local worth = self:worth({ bag })
     self:text(string.format(T.bag, self.bag) .. (worth and "   " .. worth or ""), LEFT + 20, TOP + 24, 26, WHITE)
-    self:text(percent(f), LEFT + w - 20, TOP + 24, 26, f and f > 1.0001 and WARM or WHITE, "right")
+    self:text(self:level(f), LEFT + w - 20, TOP + 24, 26, WHITE, "right")
     D.rect(LEFT, TOP + 72, w, 66 + math.min(#bag.stacks, rows) * 58 + 12 + (#bag.stacks > rows and 24 or 0), LIGHT)
     self:bar(LEFT + 20, TOP + 94, w - 40, 22, f)
     self:draw_loot(bag, LEFT, TOP + 138, w, self.row, rows)
@@ -534,7 +541,8 @@ function Screen:draw_bags(on_top)
         self:text(p.bag and string.format(T.bag, p.number) or T.take, x + 20, y + 18, 21, color)
         local words = T.no_room
         if fits and p.bag then
-            words = percent(p.fill + p.size * self.n)
+            words = "" -- how full it would be
+            self:bar(x + w - 180, y + 19, 160, 18, p.fill, p.size * self.n)
         elseif fits then
             words = self.n <= p.carried and T.carried_bag or p.carried > 0 and T.carried_new or self.n <= p.one and T.new_bag or T.two_new
         elseif p.both and p.room <= 0 then
