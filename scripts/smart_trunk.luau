@@ -1,4 +1,4 @@
--- Smart Trunk 1.2.2 for VISE (Luau, GTA VI 1.0.2.1)
+-- Smart Trunk 1.3.0 for VISE (Luau, GTA VI 1.0.2.1)
 --
 -- Behind your car, trunk open or closed, A (Cross) packs the loot in that trunk into as few bags as possible. The prompt
 -- is dark while there is nothing to tidy. Bags you carry are left alone.
@@ -18,6 +18,7 @@
 local MenuBridge = require("menu_bridge")
 local Core = require("smart_trunk_core")
 local Screen = require("smart_trunk_screen")
+Core.Pictures = require("smart_trunk_pictures")
 local has_kit, Kit = pcall(require, "ui_kit") -- comes with VISE
 
 -- Hold the first button and tap the second one twice to turn the automatic on and off. A short tap down only shows the
@@ -77,12 +78,12 @@ local TEXTS = {
         bag = "Bag %d",
         screen = "Trunk", count = "Bags: %d", thousands = ",", open = "Open", tidy = "Tidy bags", leave = "Close", choose = "Choose", back = "Back",
         confirm = "Confirm", quantity = "Quantity", take = "Take", least_most = "One / most", new_bag = "New bag",
-        carried_bag = "Carried bag", hands_full = "Two bags carried", two_new = "Two new bags", take_bag = "Take bag", store = "Store carried", carried_new = "Carried bag + new",
+        carried_bag = "Carried bag", hands_full = "Two bags carried", two_new = "Two new bags", take_bag = "Take bag", store = "Stow bag", store_all = "Stow bags", carried_new = "Carried bag + new",
         stored = "Your bags are in the trunk.", not_stored = "Not everything could be stored.", trunk_full = "No room in the trunk.",
         not_taken = "The loot could not be taken.", not_all_taken = "Not all of the loot could be taken.",
         taken_back = "The bag could not be made. The loot is back in the trunk.",
         bag_hidden = "The loot is in a bag you carry, but the bag cannot be seen.",
-        no_room = "No room", animal = "Animal", animals = "Animals: %d", game_list = "Press X again: take it from the game's list.", not_given = "The animal stays in the trunk.", full = "Full", empty = "The trunk is empty",
+        no_room = "No room", capacity = "Capacity", narcotics = "Narcotics", jewelry = "Jewelry", money = "Marked Bills", animal = "Animal", animals = "Animals: %d", game_list = "Press X again: take it from the game's list.", not_given = "The animal stays in the trunk.", full = "Full", empty = "The trunk is empty",
         other = "Unknown item",
         list_failed = "The screen of the bags failed",
         shortcut = "Controller shortcut",
@@ -119,12 +120,12 @@ local TEXTS = {
         bag = "Bolsa %d",
         screen = "Porta-malas", count = "Bolsas: %d", thousands = ".", open = "Abrir", tidy = "Organizar", leave = "Sair", choose = "Escolher", back = "Voltar",
         confirm = "Confirmar", quantity = "Quantidade", take = "Pegar", least_most = "Um / máximo", new_bag = "Nova bolsa",
-        carried_bag = "Na bolsa das costas", hands_full = "Já tem duas bolsas", two_new = "Duas novas bolsas", take_bag = "Pegar bolsa", store = "Guardar as suas", carried_new = "Bolsa das costas + nova",
+        carried_bag = "Na bolsa das costas", hands_full = "Já tem duas bolsas", two_new = "Duas novas bolsas", take_bag = "Pegar bolsa", store = "Colocar bolsa", store_all = "Colocar bolsas", carried_new = "Bolsa das costas + nova",
         stored = "Suas bolsas estão no porta-malas.", not_stored = "Não foi possível guardar tudo.", trunk_full = "Sem espaço no porta-malas.",
         not_taken = "Não foi possível pegar o saque.", not_all_taken = "Não foi possível pegar todo o saque.",
         taken_back = "Não foi possível criar a bolsa. O saque voltou para o porta-malas.",
         bag_hidden = "O saque está em uma bolsa que você carrega, mas ela não aparece.",
-        no_room = "Sem espaço", animal = "Animal", animals = "Animais: %d", game_list = "Aperte X de novo: retire pela lista do jogo.", not_given = "O animal continua no porta-malas.", full = "Cheia", empty = "Porta-malas vazio",
+        no_room = "Sem espaço", capacity = "Capacidade", narcotics = "Narcóticos", jewelry = "Joias", money = "Cédulas marcadas", animal = "Animal", animals = "Animais: %d", game_list = "Aperte X de novo: retire pela lista do jogo.", not_given = "O animal continua no porta-malas.", full = "Cheia", empty = "Porta-malas vazio",
         other = "Item desconhecido",
         list_failed = "A tela das bolsas falhou",
         shortcut = "Atalho do controle",
@@ -170,7 +171,7 @@ local asked, sizes_off, tags = {}, false, nil -- see ask_sizes
 local watcher = Core.new_watcher()
 -- The game keeps the animal itself in the car, hidden, and counts it from there. The item in the trunk only comes with a saved
 -- game. known: "model|condition" of the animal each item stands for, seen when one is stored or taken out
-watcher.animals = { known = { ["A73CBBBA"] = "0x19C29F14560B5178|3" }, before = {}, time = 0, bodies = {}, seen_bodies = {}, wait = 0 }
+watcher.animals = { known = { ["A73CBBBA"] = "0x19C29F14560B5178|3" }, before = {}, time = 0, bodies = {}, seen_bodies = {}, persons = {}, wait = 0 }
 local watch_timer = 0
 local tidy_trunks = false -- the automatic was just turned on: all trunks are due once
 local poll_timer = 0
@@ -1094,6 +1095,27 @@ do
         return list and u64(list, 0) + i * u64(list, 8) or nil
     end
 
+    -- Kept there as two numbers of 8 bytes, each with its halves the other way round than in a record of the inventory
+    local function as_record(g)
+        if buffer.readu32(g, 0) ~= 0x80000000 and buffer.readu32(g, 4) == 0x80000000 then
+            local r = buffer.create(32)
+            for i = 0, 3 do
+                buffer.writeu32(r, i * 4, buffer.readu32(g, bit32.bxor(i, 1) * 4))
+            end
+            return r
+        end
+        return g
+    end
+
+    local function in_trunk(id)
+        for _, other in ipairs(watcher.others or {}) do
+            if other.id == id then
+                return true
+            end
+        end
+        return false
+    end
+
     -- nil if the way is another one in this version of the game, otherwise all that lies in the car
     local function look_into(vehicle)
         local a = watcher.animals
@@ -1121,10 +1143,11 @@ do
                 end
             end
             local seen = a.seen_bodies[ref]
-            if seen and not seen.id then -- the item comes a moment after the animal
+            if seen and not (seen.id and in_trunk(seen.id)) then -- the item comes a moment after the animal, stored again it is a new one
                 local item = part_of(ref, IS_ITEM)
                 local g = item and get(item + 0x1038, 16)
-                if g and not guid_empty(g, 0) then
+                g = g and as_record(g)
+                if g and not guid_empty(g, 0) and guid_text(g, 0) ~= seen.id then
                     a.seen_bodies[ref] = { handle = seen.handle, id = guid_text(g, 0), guid = guid_copy(g, 0) }
                 end
             end
@@ -2418,7 +2441,31 @@ function watcher.animals.look()
         local ok, model = pcall(vise.native.call, "ENTITY::GET_ENTITY_MODEL", "h->u64", a.held)
         local ok2, clean = pcall(vise.native.call, "PED::_GET_PED_DAMAGE_CLEANLINESS", "h->i32", a.held)
         a.seen = ok and ok2 and type(clean) == "number" and { what = tostring(model) .. "|" .. clean, time = a.time } or nil
+        local ok3, human = pcall(vise.native.call, "PED::IS_PED_HUMAN", "h->b", a.held)
+        if ok3 and human == true and not table.find(a.persons, a.held) then
+            table.insert(a.persons, a.held)
+            log("a person is carried")
+        end
     end
+end
+
+-- A person carried here who now lies in the car: only the game's own X gets them out again. They are not in the list of
+-- what lies in the car, so it goes by who was in the hands and is still at the car.
+function watcher.animals.person()
+    local a = watcher.animals
+    for i = #a.persons, 1, -1 do
+        local who = a.persons[i]
+        if not valid(who) then
+            table.remove(a.persons, i)
+        elseif who ~= a.held then
+            local ok, x, y, z = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", who, false)
+            local ok2, cx, cy, cz = pcall(vise.native.call, "ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS", "h,v3->v3", car, 0, 0, 0)
+            if ok and ok2 and z and cz and (x - cx) ^ 2 + (y - cy) ^ 2 + (z - cz) ^ 2 < 16 then
+                return true
+            end
+        end
+    end
+    return false
 end
 
 -- The animals in the trunk for the screen: each body once, together with its item if it has one
@@ -2452,7 +2499,7 @@ function watcher.animals.list(place)
             end
             if mine then
                 a.remember(string.format("%08X", mine.item), body.what)
-                mine.body = body.handle
+                mine.body, mine.body_what = body.handle, body.what
             else
                 local item = 0 -- stored since the game was loaded: no item, but maybe its name is known
                 for key, what in pairs(a.known) do
@@ -2460,7 +2507,7 @@ function watcher.animals.list(place)
                         item = tonumber(key, 16) or 0
                     end
                 end
-                table.insert(all, { id = "body " .. body.handle, place = place, item = item, other = true, loose = true, stacks = {}, worth = 0, body = body.handle, guid = body.guid })
+                table.insert(all, { id = "body " .. body.handle, place = place, item = item, other = true, loose = true, stacks = {}, worth = 0, body = body.handle, body_what = body.what, guid = body.guid })
             end
         end
     end
@@ -2629,6 +2676,20 @@ local function show_screen(place)
             name = loot_name,
             price = function(item) return prices[item] or nil end,
             money = money,
+            kind = Core.kind,
+            log = log,
+            picture_of = function(item) return Core.Pictures.loot(item, Core.kind(item)) end,
+            picture_of_bag = Core.Pictures.BAG,
+            sign_of = Core.Pictures.SIGN,
+            picture_of_animal = function(bag)
+                local what = bag.body_what or watcher.animals.known[string.format("%08X", bag.item)]
+                return what and Core.Pictures.animal(string.match(what, "^[^|]+")) or nil
+            end,
+            picture = function(key) -- the game loads it, a moment later it is there
+                local ok, there = pcall(vise.gameui.texture_set, key)
+                return ok and there == true
+            end,
+            release = function(key) pcall(vise.gameui.texture_set_release, key) end,
             bags = function() -- and behind them what is no bag, in the spaces of the trunk
                 local all = rows_in(screen.place)
                 for _, other in ipairs(watcher.animals.list(screen.place)) do
@@ -2751,6 +2812,9 @@ local function update_screen(dt)
     end
     hide_hud(screen ~= nil and screen.is_open == true)
     kit_left = open and 2 or math.max(kit_left - dt, 0)
+    if screen and screen.held and not open and kit_left == 0 then
+        screen:release()
+    end
     if open or kit_left > 0 or (at_trunk and manages()) then
         local ok, why = pcall(Kit.tick, dt)
         if not ok then
@@ -2991,7 +3055,7 @@ local function update_prompt(dt)
     if not snapshot then
         reason("bags not read yet")
         -- Right after loading: the X already is ours, and opens the screen as soon as the bags are known. Not for ever.
-        watcher.early = manages() and behind_for < 8 and has_doors() and not hands_taken()
+        watcher.early = manages() and behind_for < 8 and has_doors() and not hands_taken() and not watcher.animals.person()
             and (P("VEHICLE::GET_VEHICLE_DOOR_ANGLE_RATIO", "h,i32->f32", car, 5) or 0) >= LID_OPEN
         hide_prompt()
         return
@@ -3007,6 +3071,8 @@ local function update_prompt(dt)
         return
     end
     local others = can_browse(place) and hands_taken()
+    local person = can_browse(place) and not others and watcher.animals.person()
+    others = others or person
     if others then
         reader.game_list = nil
     end
@@ -3023,7 +3089,7 @@ local function update_prompt(dt)
             return
         end
     elseif manages() then
-        reason(others and "something else is carried, X is the game's" or "trunk of this car not known, no screen")
+        reason(person and "a person is in the car, X is the game's" or others and "something else is carried, X is the game's" or "trunk of this car not known, no screen")
         hide_prompt()
         x_place = nil
         return
@@ -3254,4 +3320,4 @@ if vise.on_unload then
         end
     end)
 end
-log("1.2.2 loaded")
+log("1.3.0 loaded")

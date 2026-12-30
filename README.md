@@ -31,12 +31,12 @@ The menu only shows the options that matter for the way you chose.
 
 Off by default. Turn on **Manage the bags** in the menu, open the trunk and press the button of the game's own list (**X**, **Square** or **Space**). A screen opens in its place:
 
-- See what is in each bag, how full it is and what it is worth.
+- See what is in each bag, how full it is and what it is worth, with the game's own pictures of the bags, the loot and the animals.
 - Move loot from one bag to another, as many pieces as you like.
 - Take a whole bag or only some of its loot. It goes into a bag you carry, or into a new one. You still carry two bags at most.
-- Store the bags you carry, also in an empty trunk.
+- Stow the bags you carry, also in an empty trunk.
 - Tidy everything with one button. If no bag can be freed, the same loot is put together.
-- See the animals you hunted and take them out of the trunk. With an animal in your hands, the button stays the game's, so you can store it as usual.
+- See the animals you hunted and take them out of the trunk. With an animal in your hands, the button stays the game's, so you can store it as usual. The same goes for an unconscious person: the button puts them in and takes them out, as without the mod.
 
 There is no animation: the bag or the animal simply appears on your character.
 
@@ -47,7 +47,7 @@ There is no animation: the bag or the animal simply appears on your character.
 | Back, close | **B** | **Circle** | **Esc** | Right click |
 | Take the bag | **X** | **Square** | **Space** | Click the hint |
 | Tidy | **Y** | **Triangle** | **F** | Click the hint |
-| Store the bags you carry | **RB** | **R1** | **E** | Click the hint |
+| Stow the bags you carry | **RB** | **R1** | **E** | Click the hint |
 | Quantity: one, most | **LB**, **RB** | **L1**, **R1** | **Q**, **E** | Click the hint |
 
 ## When does it tidy?
@@ -79,7 +79,7 @@ Install only one of the two versions.
 
 ### VISE
 
-Download `smart_trunk-1.2.2.zip` from [VISE Mods](https://vise.website/mod/smart-trunk) or the [releases page](https://github.com/jnsdias/smart-trunk/releases/latest).
+Download `smart_trunk-1.3.0.zip` from [VISE Mods](https://vise.website/mod/smart-trunk) or the [releases page](https://github.com/jnsdias/smart-trunk/releases/latest).
 
 **By hand:** extract the zip into the folder that holds VISE's `scripts` folder, so that you get `scripts/smart_trunk.luau`. In LarpMoreBetter 0.8 that is the `bin` folder. In 0.9 it can be the main folder, next to `larp.exe`.
 
@@ -89,7 +89,7 @@ To uninstall, delete `scripts/smart_trunk.luau`.
 
 ### Kerosene
 
-Download `SmartTrunk-Kerosene-1.2.2.zip` from the [releases page](https://github.com/jnsdias/smart-trunk/releases/latest) and extract `SmartTrunk.asi` into your `mods` folder, next to `Kerosene.asi`.
+Download `SmartTrunk-Kerosene-1.3.0.zip` from the [releases page](https://github.com/jnsdias/smart-trunk/releases/latest) and extract `SmartTrunk.asi` into your `mods` folder, next to `Kerosene.asi`.
 
 **In the game:** install it from the [Kerosene Workshop](https://kerosene.gg/workshop/addons/smart-trunk/) (**Main Menu > Workshop**), which also keeps it up to date.
 
@@ -141,6 +141,7 @@ The Kerosene version is in `kerosene` and needs [Zig](https://ziglang.org/downlo
 - Inventory code and loot sizes adapted from [Merge Da Bags](https://github.com/NaveeleaL/VItamins) 1.0.4 by NaveeleaL (MIT)
 - Adding a bag after Real Garages VI by korpsicle (MIT), carrying it after ViceNET by trevaun23 (MIT)
 - In the VISE version, the screen is drawn with the UI kit that comes with [VISE](https://github.com/letilav0/VISE)
+- Which of the game's pictures belongs to which item: list by [afkarxyz](https://github.com/afkarxyz), from Kerosene (MIT). The pictures are loaded from your own game and are not part of the mod
 - Inventory layout: Stash Bag addon by Maxello1 and [Kerosene](https://github.com/ACDevkit/Kerosene) by ACDevkit (MIT)
 
 [MIT license](LICENSE). Unofficial, not affiliated with Rockstar Games or Take-Two.

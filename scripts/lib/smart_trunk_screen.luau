@@ -1,14 +1,19 @@
 -- The screen of the bags in a trunk: choose a bag, look into it, move some of its loot into another bag or take it along.
 -- Only draws and asks: everything that touches the game is in smart_trunk.luau. Drawn with VISE's UI kit (scripts/lib/ui_kit).
--- The game draws about 360 pieces a frame, and each letter is one: only the chosen bag shows all of its loot.
+-- It looks like the game's own view into a bag: tiles with the game's pictures, the number below, the name of the chosen one.
+-- The game draws about 360 pieces a frame, and each letter is one.
 
 local Screen = {}
 Screen.__index = Screen
 
-local LIGHT, INK, DARK = { 233, 229, 226, 0.94 }, { 38, 35, 46, 1 }, { 44, 40, 56, 0.96 }
-local WHITE, GREY = { 249, 249, 249, 1 }, { 122, 117, 130, 1 }
-local LEFT, TOP, GAP = 110, 250, 18
-local CARDS, ROWS, FEW, PLACES = 6, 7, 5, 7 -- shown at once; FEW rows of loot beside the places it can go to
+local INK, WHITE, GREY = { 38, 35, 46, 1 }, { 249, 249, 249, 1 }, { 168, 163, 178, 1 }
+local PANEL, FOOT, TILE, CHOSEN = { 74, 69, 92, 0.9 }, { 88, 84, 112, 0.95 }, { 128, 122, 130, 0.6 }, { 214, 210, 208, 0.95 }
+local MUTED, FULL_INK = { 205, 202, 214, 1 }, { 217, 116, 60, 1 }
+local LEFT, TOP, GAP = 110, 236, 14
+local CARD_W, CARD_H, LOOT, LOOT_H, FOOT_H = 190, 154, 130, 156, 34
+local HEAD = TOP + CARD_H + 40 -- the name of the chosen loot, the loot below it
+local SIDE, SIDE_TO = 430, 620 -- width of the panel on the right
+local PLACES, LINES = 7, 2 -- shown at once: places the loot can go to, rows of loot
 -- VISE makes a picture of letters its font lacks and, when another one comes up, deletes the old picture while the game
 -- still draws it: the game crashes (VISE 1.1.0). So only plain letters are drawn as text, their accents are put on here.
 -- They are cut out of the small letters that the font does have.
@@ -238,8 +243,11 @@ function Screen:update(dt)
         elseif accept then
             self.phase, self.to, self.n, self.tops.to = "to", 1, 1, 1
             self:list_places()
-        elseif way ~= 0 then
-            self.row = step(self.row, way, #bag.stacks)
+        elseif side ~= 0 then
+            self.row = step(self.row, side, #bag.stacks)
+        elseif way ~= 0 then -- to the other row, or on if there is only one
+            local across = self:across(SIDE)
+            self.row = #bag.stacks <= across and step(self.row, way, #bag.stacks) or math.clamp(self.row + way * across, 1, #bag.stacks)
         end
     else
         local loot, place = bag.stacks[self.row], self.places[self.to]
@@ -326,14 +334,88 @@ function Screen:worth(bags)
     return self.api.money(sum)
 end
 
-function Screen:bar(x, y, w, h, f, more)
+function Screen:bar(x, y, w, h, f, more, dark)
     local D = self.kit.draw
-    D.rect(x, y, w, h, INK)
-    D.rect(x + 2, y + 2, w - 4, h - 4, { 214, 209, 206, 1 })
-    local full = (w - 4) * math.clamp(f or 0, 0, 1)
-    D.rect(x + 2, y + 2, full, h - 4, INK)
+    D.rect(x, y, w, h, { 20, 18, 26, 0.45 })
+    local full = w * math.clamp(f or 0, 0, 1)
+    D.rect(x, y, full, h, dark and INK or WHITE)
     if more and more > 0 then
-        D.rect(x + 2 + full, y + 2, math.min((w - 4) * more, w - 4 - full), h - 4, { 217, 116, 60, 1 })
+        D.rect(x + full, y, math.min(w * more, w - full), h, FULL_INK)
+    end
+end
+
+-- One of the game's own pictures. The kit only draws pictures out of a set, these are single ones: drawn with the game's
+-- call for them, into the same list. False while it is not loaded, or if this VISE or game does not have it.
+local PICTURE, PICTURE_SIG = "0x8D4DB9B0A2CE7065", "u64,u64,f32,f32,f32,f32,f32,i32,i32,i32,i32,f32,f32,f32,f32->" -- GRAPHICS::_DRAW_SPRITE_WITH_UV
+function Screen:picture(key, x, y, w, h, alpha, cut)
+    local D = self.kit.draw
+    if not key or self.no_pictures or not self.api.picture(key) then
+        return false
+    end
+    self.held = self.held or {}
+    self.held[key] = true
+    local state, side = D.state, cut or 0 -- cut: how much is left out on each side
+    if state.skipped then
+        return true
+    end
+    if D.backend() == "record" then
+        table.insert(state.record, { "picture", x, y, w, h, 255, 255, 255, alpha, key, 0, side, 0, 1 - side, 1, 0 })
+        return true
+    elseif D.backend() ~= "game" then
+        return false
+    end
+    self.pieces += 1
+    local ok, why = pcall(D.native_call, PICTURE, PICTURE_SIG, key, key, (x + w / 2) / D.width(), (y + h / 2) / D.height(), w / D.width(), h / D.height(),
+        0, 255, 255, 255, math.floor(255 * alpha * state.alpha + 0.5), side, 0, 1 - side, 1)
+    if not ok then
+        self.no_pictures = true
+        self.api.log("no pictures: " .. string.sub(tostring(why), 1, 150))
+    end
+    return ok
+end
+
+-- The sign of a kind of loot, white in a grey circle. False if there is none to draw.
+function Screen:sign(kind, x, y, size)
+    local key = self.api.sign_of[kind]
+    if not key or self.no_pictures or not self.api.picture(key) then
+        return false
+    end
+    self.kit.draw.shape("circle", x, y, size, size, { 92, 89, 102, 1 })
+    return self:picture(key, x + size * 0.1, y + size * 0.1, size * 0.8, size * 0.8, 1)
+end
+
+-- The game holds what was asked for until it is given back
+function Screen:release()
+    for key in pairs(self.held or {}) do
+        self.api.release(key)
+    end
+    self.held = nil
+end
+
+-- A picture above, words below, a white frame around the chosen one. Without a picture: a name in its place.
+function Screen:tile(x, y, w, h, key, words, on, name, wide, low, worth)
+    local D = self.kit.draw
+    local foot = worth and FOOT_H + 24 or FOOT_H
+    local high = h - foot
+    if on then
+        D.rect(x - 4, y - 4, w + 8, h + 8, WHITE)
+        D.rect(x, y, w, high, { 150, 145, 152, 1 })
+    end
+    D.rect(x, y, w, high, on and CHOSEN or TILE)
+    D.rect(x, y + high, w, foot, FOOT)
+    local drawn
+    if wide then -- a photo, twice as wide as high: fills the tile, cut left and right
+        drawn = self:picture(key, x, y, w, high, on and 1 or 0.75, math.max(0.5 - w / high / 4, 0))
+    else
+        local size = high * (low and 0.7 or 0.86) -- low: there is something written above it
+        drawn = self:picture(key, x + (w - size) / 2, y + (low and 20 or (high - size) / 2), size, size, on and 1 or 0.8)
+    end
+    if not drawn and name and (on or not self.crowded) then
+        self:text(name, x + 8, y + high / 2 - 7, 14, on and INK or WHITE, "left", w - 16)
+    end
+    self:text(words, x + w / 2, y + high + (FOOT_H - 19) / 2, 19, WHITE, "center", w - 12)
+    if worth then
+        self:text(worth, x + w / 2, y + high + FOOT_H + 1, 15, MUTED, "center", w - 12)
     end
 end
 
@@ -341,7 +423,7 @@ end
 local ACTION = { btn_a = "accept", btn_b = "back", btn_x = "alt", btn_y = "extra", btn_lb = "tab_left", btn_rb = "tab_right" }
 
 local EDGE, KEY_INK = { 2, 2, 4, 1 }, { 28, 28, 33, 1 }
-local MOST = 350 -- pieces in a frame, the kit stops at 360
+local MOST = 335 -- pieces in a frame: the kit stops at 360, and accents are not counted beforehand
 
 -- As the game shows them: bottom right, the word before its button, heavy letters with a dark edge. The edge costs a
 -- second to fifth set of letters: only as much of it as the frame has room for.
@@ -353,8 +435,8 @@ function Screen:hints(list)
     for _, h in ipairs(list) do
         letters += #h[2] + #h[1] * (keys and 20 or 4)
     end
-    local edges = math.clamp(math.floor((MOST - D.count() - letters) / math.max(letters, 1)), 0, 4)
-    local round = MOST - D.count() - letters > 0
+    local edges = math.clamp(math.floor((MOST - D.count() - self.pieces - letters) / math.max(letters, 1)), 0, 4)
+    local round = MOST - D.count() - self.pieces - letters > 0
     local x, size = D.width() - H.right, D.cap_size(H.cap, "heavy")
     for i = #list, 1, -1 do
         local names, word, right = list[i][1], list[i][2], x
@@ -398,31 +480,29 @@ function Screen:hints(list)
     end
 end
 
-function Screen:draw_loot(bag, x, y, w, chosen, rows)
-    local D, api = self.kit.draw, self.api
-    local first = chosen and self:top("loot", chosen, rows, #bag.stacks) or 1
-    for i = first, math.min(first + rows - 1, #bag.stacks) do
-        local s = bag.stacks[i]
-        local at, on = y + (i - first) * 58, i == chosen
+-- How many tiles of loot fit beside a panel of this width
+function Screen:across(side)
+    return math.max(math.floor((self.kit.draw.width() - 2 * LEFT - side - 30 + GAP) / (LOOT + GAP)), 1)
+end
+
+function Screen:draw_loot(bag, side)
+    local api = self.api
+    local across, count, chosen = self:across(side), #bag.stacks, self.phase ~= "bags" and self.row or nil
+    local line = self:top("loot", chosen and (chosen - 1) // across + 1 or 1, LINES, math.ceil(count / across))
+    for i = (line - 1) * across + 1, math.min((line - 1 + LINES) * across, count) do
+        local s, n = bag.stacks[i], i - (line - 1) * across - 1
+        local x, y = LEFT + n % across * (LOOT + GAP), HEAD + 50 + n // across * (LOOT_H + GAP)
         if self.phase == "loot" then
-            self:zone(x, at, w, 58, "accept", function() self.row = i end)
+            self:zone(x, y, LOOT, LOOT_H, "accept", function() self.row = i end)
         elseif self.phase == "bags" then
-            self:zone(x, at, w, 58, "accept", nil, function() self.row = i end)
+            self:zone(x, y, LOOT, LOOT_H, "accept", nil, function() self.row = i end)
         end
-        if on then
-            D.rect(x, at, w, 56, DARK)
-        elseif i > first then
-            D.rect(x + 18, at, w - 36, 1.5, { 0, 0, 0, 0.15 })
-        end
-        local color = on and WHITE or INK
-        self:text(string.format("%.0fx %s", s.quantity, api.name(s.item)), x + 20, at + 18, 21, color, "left", w - 200)
         local price = api.price(s.item)
-        if price then
-            self:text(api.money(price * s.quantity), x + w - 20, at + 18, 21, color, "right")
-        end
+        self:tile(x, y, LOOT, LOOT_H, api.picture_of(s.item), string.format("%.0f", s.quantity), i == chosen, api.name(s.item), false, false,
+            price and api.money(price * s.quantity) or "")
     end
-    if #bag.stacks > rows then
-        self:text(string.format("%d/%d", (chosen or rows), #bag.stacks), x + w - 20, y + rows * 58 + 10, 15, GREY, "right")
+    if count > LINES * across then
+        self:text(string.format("%d/%d", chosen or 1, count), LEFT, HEAD + 50 + LINES * (LOOT_H + GAP) + 4, 15, MUTED)
     end
 end
 
@@ -438,35 +518,51 @@ end
 
 function Screen:draw_cards()
     local D, T = self.kit.draw, self.T
-    local shown = math.min(#self.bags, CARDS)
-    local w = math.min((D.width() - 2 * LEFT - (shown - 1) * GAP) / shown, 330)
-    local first = self:top("bags", self.bag, CARDS, #self.bags)
+    local shown = math.min(#self.bags, math.max(math.floor((D.width() - 2 * LEFT + GAP) / (CARD_W + GAP)), 1))
+    local first = self:top("bags", self.bag, shown, #self.bags)
     for i = first, first + shown - 1 do
         local bag, on = self.bags[i], i == self.bag
-        local x, y = LEFT + (i - first) * (w + GAP), TOP - (on and 12 or 0)
-        self:zone(x, TOP - 12, w, 186, "accept", function() self.bag = i end)
-        local f = self.api.fill(bag)
-        if on then
-            D.rect(x - 5, y - 5, w + 10, 174 + 10, WHITE)
+        local x, y = LEFT + (i - first) * (CARD_W + GAP), TOP
+        if self.phase == "bags" then
+            self:zone(x, y, CARD_W, CARD_H, "accept", function() self.bag = i end)
         end
-        D.rect(x, y, w, 72, on and DARK or { 86, 82, 97, 0.94 })
-        D.rect(x, y + 72, w, 102, on and { 233, 229, 226, 1 } or { 200, 196, 194, 0.85 })
-        local worth
         if bag.other then
             local name, state = self:animal(bag)
-            self:text(name, x + 16, y + 26, 22, WHITE, "left", w - 32)
-            self:text(state, x + 16, y + 92, 20, INK, "left", w - 32)
             local price = self.api.price(bag.item)
-            worth = price and self.api.money(price)
+            self:tile(x, y, CARD_W, CARD_H, self.api.picture_of_animal(bag), price and self.api.money(price) or state, on, name, true)
         else
-            self:text(string.format(T.bag, i), x + 16, y + 26, 22, WHITE)
-            self:text(self:level(f), x + w - 16, y + 26, 22, WHITE, "right")
-            self:bar(x + 16, y + 92, w - 32, 18, f)
-            worth = self:worth({ bag })
+            local f = self.api.fill(bag)
+            self:tile(x, y, CARD_W, CARD_H, self.api.picture_of_bag, (on or self.phase ~= "to" or not self.crowded) and self:worth({ bag }) or "", on, nil, false, true)
+            self:text((on or self.phase == "bags") and string.format(T.bag, i) or tostring(i), x + 10, y + 9, 13, on and INK or WHITE)
+            self:text(self:level(f), x + CARD_W - 10, y + 9, 13, on and { 176, 72, 24, 1 } or { 255, 190, 140, 1 }, "right")
+            self:bar(x + 10, y + CARD_H - FOOT_H - 14, CARD_W - 20, 7, f, nil, on)
         end
-        if worth then
-            self:text(worth, x + 16, y + 133, 21, INK)
+    end
+end
+
+-- As in the game: how full the bag is, and what each kind of its loot is worth
+function Screen:draw_side(bag)
+    local D, T, api = self.kit.draw, self.T, self.api
+    local x, y = D.width() - LEFT - SIDE, HEAD
+    D.rect(x, y, SIDE, 254, PANEL)
+    local level = self:level(api.fill(bag))
+    self:text(T.capacity .. (level ~= "" and " (" .. level .. ")" or ""), x + 20, y + 20, 20, WHITE)
+    self:bar(x + 20, y + 52, SIDE - 40, 14, api.fill(bag))
+    local sums = { narcotics = 0, jewelry = 0, money = 0 }
+    for _, s in ipairs(bag.stacks) do
+        local kind, price = api.kind(s.item), api.price(s.item)
+        if sums[kind] then
+            sums[kind] = price and sums[kind] + price * s.quantity or nil
         end
+    end
+    for i, kind in ipairs({ "narcotics", "jewelry", "money" }) do
+        local at = y + 78 + (i - 1) * 57
+        if i > 1 then
+            D.rect(x + 20, at, SIDE - 40, 1.5, { 255, 255, 255, 0.3 })
+        end
+        self:sign(kind, x + 20, at + 10, 38)
+        self:text(T[kind], x + 72, at + 19, 20, WHITE)
+        self:text(sums[kind] and api.money(sums[kind]) or "?", x + SIDE - 20, at + 19, 20, WHITE, "right")
     end
 end
 
@@ -475,7 +571,7 @@ function Screen:state()
 end
 
 function Screen:draw(on_top)
-    self.shown, self.zones = nil, {}
+    self.shown, self.zones, self.pieces = nil, {}, 0
     self:draw_bags(on_top)
     if self.shown then -- last, when it is known how much the rest took
         self:hints(self.shown)
@@ -493,89 +589,95 @@ function Screen:draw_bags(on_top)
     if self.kit.world_dim() then
         D.rect(0, 0, D.width(), D.height(), { 0, 0, 0, 0.5 })
     end
-    self:text(T.screen, LEFT, 110, 44, WHITE)
-    if self.phase == "bags" then
-        local all, animals = self:worth(self.bags), 0
-        for _, b in ipairs(self.bags) do
-            animals += b.other and 1 or 0
-        end
-        self:text(string.format(T.count, #self.bags - animals) .. (animals > 0 and "   " .. string.format(T.animals, animals) or "") .. (all and "   " .. all or "") .. self:state(), LEFT, 176, 20, { 205, 202, 214, 1 })
-        if on_top then
-            local list = bag and (bag.other and { { { "btn_x" }, T.take } } or { { { "btn_a" }, T.open } }) or {}
-            if bag and self:can_take(bag) then
-                table.insert(list, { { "btn_x" }, T.take_bag })
-            end
-            if self.api.can_tidy() then
-                table.insert(list, { { "btn_y" }, T.tidy })
-            end
-            if self.own > 0 then
-                table.insert(list, { { "btn_rb" }, T.store })
-            end
-            table.insert(list, { { "btn_b" }, T.leave })
-            self.shown = list
-        end
-        if not bag then
-            D.rect(LEFT, TOP, 760, 72, DARK)
-            self:text(T.empty, LEFT + 20, TOP + 24, 26, WHITE)
-            return
-        end
-        self:draw_cards()
-        if bag.other then
-            return
-        end
-        local w = math.min(D.width() - 2 * LEFT, 760)
-        D.rect(LEFT, TOP + 206, w, math.min(#bag.stacks, ROWS) * 58 + 24 + (#bag.stacks > ROWS and 24 or 0), LIGHT)
-        self:draw_loot(bag, LEFT, TOP + 218, w, nil, ROWS)
-        return
+    self:text(T.screen, LEFT, 104, 44, WHITE)
+    local all, animals = self:worth(self.bags), 0
+    for _, b in ipairs(self.bags) do
+        animals += b.other and 1 or 0
     end
-    local f = self.api.fill(bag)
-    self:text(string.format(T.bag, self.bag) .. self:state(), LEFT, 176, 20, { 205, 202, 214, 1 })
-    if on_top and self.phase == "loot" then
+    self:text(string.format(T.count, #self.bags - animals) .. (animals > 0 and "   " .. string.format(T.animals, animals) or "") .. (all and "   " .. all or "") .. self:state(), LEFT, 170, 20, MUTED)
+    if self.phase == "bags" and on_top then
+        local list = bag and (bag.other and { { { "btn_x" }, T.take } } or { { { "btn_a" }, T.open } }) or {}
+        if bag and self:can_take(bag) then
+            table.insert(list, { { "btn_x" }, T.take_bag })
+        end
+        if self.api.can_tidy() then
+            table.insert(list, { { "btn_y" }, T.tidy })
+        end
+        if self.own > 0 then
+            table.insert(list, { { "btn_rb" }, self.own > 1 and T.store_all or T.store })
+        end
+        table.insert(list, { { "btn_b" }, T.leave })
+        self.shown = list
+    elseif on_top and self.phase == "loot" then
         self.shown = { { { "btn_a" }, T.choose }, { { "btn_b" }, T.back } }
     elseif on_top then
         self.shown = { { { "btn_a" }, T.confirm }, { { "btn_lb", "btn_rb" }, T.least_most }, { { "btn_b" }, T.back } }
     end
-    local w, rows = 760, self.phase == "to" and FEW or ROWS
-    D.rect(LEFT, TOP, w, 72, DARK)
-    local worth = self:worth({ bag })
-    self:text(string.format(T.bag, self.bag) .. (worth and "   " .. worth or ""), LEFT + 20, TOP + 24, 26, WHITE)
-    self:text(self:level(f), LEFT + w - 20, TOP + 24, 26, WHITE, "right")
-    D.rect(LEFT, TOP + 72, w, 66 + math.min(#bag.stacks, rows) * 58 + 12 + (#bag.stacks > rows and 24 or 0), LIGHT)
-    self:bar(LEFT + 20, TOP + 94, w - 40, 22, f)
-    self:draw_loot(bag, LEFT, TOP + 138, w, self.row, rows)
-    if self.phase ~= "to" then
+    if not bag then
+        D.rect(LEFT, TOP, 760, 72, PANEL)
+        self:text(T.empty, LEFT + 20, TOP + 24, 26, WHITE)
+        return
+    end
+    -- each letter is a piece: with very much to show, some words are left out
+    self.crowded = math.min(#self.bags, 8) + math.min(#bag.stacks, 16) > 12
+    self:draw_cards()
+    if bag.other then
+        local name, state = self:animal(bag)
+        self:text(name .. (state ~= "" and "   " .. state or ""), LEFT, HEAD, 28, WHITE)
+        return
+    end
+    if self.phase == "bags" then
+        self:text(string.format(T.bag, self.bag), LEFT, HEAD, 28, WHITE)
+        self:draw_loot(bag, SIDE)
+        self:draw_side(bag)
         return
     end
     local loot = bag.stacks[self.row]
-    local x = LEFT + w + 30
-    w = math.min(D.width() - LEFT - x, 700)
-    D.rect(x, TOP, w, 72, DARK)
     local price = self.api.price(loot.item)
-    self:text(T.quantity .. (price and "   " .. self.api.money(price * self.n) or ""), x + 20, TOP + 24, 24, WHITE)
-    D.shape("chevron_left", x + w - 190, TOP + 20, 32, 32, self.n > 1 and WHITE or GREY)
-    self:text(string.format("%d / %.0f", self.n, loot.quantity), x + w - 95, TOP + 24, 24, WHITE, "center")
-    D.shape("chevron_right", x + w - 46, TOP + 20, 32, 32, self.n < loot.quantity and WHITE or GREY)
-    D.rect(x, TOP + 72, w, math.min(#self.places, PLACES) * 58 + 24, LIGHT)
-    self:zone(x + w - 200, TOP, 52, 72, "left")
-    self:zone(x + w - 56, TOP, 52, 72, "right")
+    local side = self.phase == "to" and SIDE_TO or SIDE
+    local left = self:sign(self.api.kind(loot.item), LEFT, HEAD - 4, 38) and 50 or 0
+    self:text(self.api.name(loot.item), LEFT + left, HEAD, 28, WHITE, "left", D.width() - 2 * LEFT - side - 40 - left)
+    self:draw_loot(bag, side)
+    if self.phase == "loot" then
+        self:draw_side(bag)
+    else
+        self:draw_places(loot, price)
+    end
+end
+
+-- How many, and where to
+function Screen:draw_places(loot, price)
+    local D, T, w = self.kit.draw, self.T, SIDE_TO
+    local x, top = D.width() - LEFT - w, HEAD
+    D.rect(x, top, w, 72, FOOT)
+    self:text(T.quantity .. (price and "   " .. self.api.money(price * self.n) or ""), x + 20, top + 24, 24, WHITE)
+    D.shape("chevron_left", x + w - 190, top + 20, 32, 32, self.n > 1 and WHITE or GREY)
+    self:text(string.format("%d / %.0f", self.n, loot.quantity), x + w - 95, top + 24, 24, WHITE, "center")
+    D.shape("chevron_right", x + w - 46, top + 20, 32, 32, self.n < loot.quantity and WHITE or GREY)
+    D.rect(x, top + 72, w, math.min(#self.places, PLACES) * 58 + 24, PANEL)
+    self:zone(x + w - 200, top, 52, 72, "left")
+    self:zone(x + w - 56, top, 52, 72, "right")
     local first = self:top("to", self.to, PLACES, #self.places)
     for i = first, math.min(#self.places, first + PLACES - 1) do
         local p, on = self.places[i], i == self.to
-        local y, fits = TOP + 84 + (i - first) * 58, p.room >= self.n
+        local y, fits = top + 84 + (i - first) * 58, p.room >= self.n
         self:zone(x, y, w, 58, "accept", function() self.to = i end)
         if on then
-            D.rect(x, y, w, 56, DARK)
+            D.rect(x, y, w, 56, WHITE)
         end
-        local color = fits and (on and WHITE or INK) or on and { 160, 155, 168, 1 } or GREY
+        local color = fits and (on and INK or WHITE) or on and { 122, 117, 130, 1 } or GREY
         self:text(p.bag and string.format(T.bag, p.number) or T.take, x + 20, y + 18, 21, color)
         local words = T.no_room
         if fits and p.bag then
             words = "" -- how full it would be
-            self:bar(x + w - 180, y + 19, 160, 18, p.fill, p.size * self.n)
+            self:bar(x + w - 180, y + 20, 160, 16, p.fill, p.size * self.n, on)
         elseif fits then
             words = self.n <= p.carried and T.carried_bag or p.carried > 0 and T.carried_new or self.n <= p.one and T.new_bag or T.two_new
         elseif p.both and p.room <= 0 then
             words = T.hands_full
+        elseif p.bag and self.crowded and not on then
+            words = p.fill and "" or "?"
+            self:bar(x + w - 180, y + 20, 160, 16, p.fill)
         end
         self:text(words, x + w - 20, y + 18, 21, color, "right")
     end

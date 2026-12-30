@@ -3,9 +3,11 @@
 #pragma once
 #include <cstdarg>
 #include <functional>
+#include <map>
 
 #include "core.h"
 #include "kerosene_addon.h"
+#include "pictures.h"
 #include "texts.h"
 
 namespace screen {
@@ -26,6 +28,7 @@ struct Shown {  // a bag, or an animal of a hunt: no rows then
     bool other = false;  // an animal
     uint32_t item = 0;   // 0: it has none (yet)
     Guid body;           // the handle of the animal itself, empty if it was not found
+    uint64_t model = 0;  // of its body
 };
 struct Room {  // for taking: at most, how many fit into the carried bags, how many into one new bag, no new one possible
     int64_t most = 0, carried = 0, one = 0;
@@ -91,10 +94,28 @@ struct Input {
 
 // ---- The screen -----------------------------------------------------------------------------------------------------
 
-constexpr uint32_t LIGHT = 0xE9E5E2F0, INK = 0x26232EFF, DARK = 0x2C2838F5, WHITE = 0xF9F9F9FF, GREY = 0x7A7582FF, PALE = 0xCDCAD6FF;
+constexpr uint32_t INK = 0x26232EFF, WHITE = 0xF9F9F9FF, GREY = 0xA8A3B2FF, MUTED = 0xCDCAD6FF;
+constexpr uint32_t PANEL = 0x4A455CE6, FOOT = 0x585470F2, TILE = 0x807A8299, CHOSEN = 0xD6D2D0F2;
 constexpr uint32_t EDGE = 0x020204FF, KEY_INK = 0x1C1C21FF;
-constexpr float HEIGHT = 1080, X0 = 110, TOP = 250, GAP = 18, LINE = 58;
-constexpr int CARDS = 6, ROWS_SHOWN = 7, FEW = 5, PLACES = 7;  // at once; FEW rows of loot beside the places it can go to
+constexpr float HEIGHT = 1080, X0 = 110, TOP = 236, GAP = 14, LINE = 58;
+constexpr float CARD_W = 190, CARD_H = 154, LOOT_W = 130, LOOT_H = 156, FOOT_H = 34;
+constexpr float HEAD = TOP + CARD_H + 40;     // the name of the chosen loot, the loot below it
+constexpr float SIDE = 430, SIDE_TO = 620;    // width of the panel on the right
+constexpr int PLACES = 7, LINES = 2;          // shown at once: places the loot can go to, rows of loot
+
+// ViceHook's own drawing. Kerosene cannot draw the game's pictures for an addon, and what an addon draws itself lies below
+// everything it draws with Kerosene: so the areas and pictures are drawn with these, the words and buttons with Kerosene.
+// Without them (an older ViceHook) Kerosene draws the areas, and names stand where the pictures would be.
+struct Direct {
+    void (*rect)(float x, float y, float w, float h, uint32_t rgba) = nullptr;
+    void (*poly)(const float* xy, int n, uint32_t rgba) = nullptr;
+    int (*create)(const char* path) = nullptr;
+    void (*image)(int id, float x, float y, float w, float h, float opacity) = nullptr;
+    void (*part)(int id, float sx, float sy, float sw, float sh, float x, float y, float w, float h, float opacity) = nullptr;
+    BOOL (*info)(int id, int* w, int* h, int* frames, int* ms) = nullptr;
+    bool all() const { return rect && poly && create && image && part && info; }
+};
+inline Direct direct;
 
 inline std::string form(const char* format, ...) {
     char out[256];
@@ -145,8 +166,10 @@ class Screen {
     std::vector<Place> places;
     int own = 0, hands = 0;
     std::string note;
+    std::map<uint64_t, int> textures;  // key of a picture -> ViceHook's number for it, -1: there is none
     std::vector<Zone> zones;
     float width = 1920, px = 960, py = 540;
+    float scale = 1, window_w = 1920, window_h = 1080;  // pixels
     bool pointing = false, moved = false, left_was = true, right_was = true;
 
 public:
@@ -253,7 +276,11 @@ public:
         } else if (phase == LOOT) {
             if (back) phase = BAGS;
             else if (accept) phase = TO, to = 0, n = 1, tops[TOP_TO] = 0, list_places();
-            else if (way) row = step(row, way, bags[bag].rows.size());
+            else if (side) row = step(row, side, bags[bag].rows.size());
+            else if (way) {  // to the other row, or on if there is only one
+                const int count = int(bags[bag].rows.size()), n_across = across(SIDE);
+                row = count <= n_across ? step(row, way, size_t(count)) : std::clamp(row + way * n_across, 0, count - 1);
+            }
         } else {
             const Row loot = bags[bag].rows[row];
             const Place place = places[to];
@@ -283,10 +310,11 @@ public:
         if (!is_open) return;
         ++drawn;
         if (frame->width > 100) width = frame->width;
+        if (frame->scale > 0 && frame->window_width > 0 && frame->window_height > 0) scale = frame->scale, window_w = frame->window_width, window_h = frame->window_height;
         zones.clear();
         rect(0, 0, width, HEIGHT, 0x00000080);
-        text(t->title, X0, 110, 44, WHITE);
-        hints(phase == BAGS ? draw_bags() : draw_loot_of());
+        text(t->title, X0, 104, 44, WHITE);
+        hints(draw_bags());
         if (!pointing) return;
         api->draw_circle(api->context, px, py, 11, 0, EDGE);
         api->draw_circle(api->context, px, py, 8, 0, WHITE);
@@ -329,7 +357,80 @@ private:
     }
 
     // ---- Drawing ----
-    void rect(float x, float y, float w, float h, uint32_t color) { api->draw_rect(api->context, x, y, w, h, color); }
+    // Areas and pictures lie below all words and buttons, whatever the order: see Direct
+    void rect(float x, float y, float w, float h, uint32_t color) {
+        if (!direct.all()) return api->draw_rect(api->context, x, y, w, h, color);
+        const float left = std::round(x * scale), up = std::round(y * scale), right = std::max(std::round((x + w) * scale), left + 1), down = std::max(std::round((y + h) * scale), up + 1);
+        if (w > 0 && h > 0) direct.rect(left / window_w, up / window_h, (right - left) / window_w, (down - up) / window_h, color);
+    }
+    // One of the game's own pictures. cut: how much of it is left out on each side. False while it is not loaded, or if
+    // this ViceHook or game does not have it.
+    bool picture(uint64_t key, float x, float y, float w, float h, float opacity, float cut = 0) {
+        if (!key || !direct.all()) return false;
+        const auto known = textures.find(key);
+        int id = known == textures.end() ? -2 : known->second;
+        if (id == -2) {
+            id = direct.create(form("game-picture:#%016llx", (unsigned long long)key).c_str());
+            if (id == -2) return false;  // the game's store is being opened
+            textures[key] = id;
+        }
+        int wide = 0, high = 0;
+        if (id < 0 || !direct.info(id, &wide, &high, nullptr, nullptr) || wide <= 0 || high <= 0) return false;
+        const float at_x = x * scale / window_w, at_y = y * scale / window_h, to_w = w * scale / window_w, to_h = h * scale / window_h;
+        if (cut > 0) direct.part(id, float(wide) * cut, 0, float(wide) * (1 - 2 * cut), float(high), at_x, at_y, to_w, to_h, opacity);
+        else direct.image(id, at_x, at_y, to_w, to_h, opacity);
+        return true;
+    }
+    // A filled shape, its points in a box of size at x, y
+    void shape(float x, float y, float size, const std::vector<float>& points, uint32_t color) {
+        std::vector<float> xy(points.size());
+        for (size_t i = 0; i + 1 < points.size(); i += 2) xy[i] = (x + points[i] * size) * scale / window_w, xy[i + 1] = (y + points[i + 1] * size) * scale / window_h;
+        direct.poly(xy.data(), int(xy.size() / 2), color);
+    }
+    static void arc(std::vector<float>& to, float cx, float cy, float rx, float ry, float from, float turn, int steps) {
+        for (int i = 0; i <= steps; ++i) {
+            const float angle = from + turn * float(i) / float(steps);
+            to.push_back(cx + rx * std::cos(angle)), to.push_back(cy + ry * std::sin(angle));
+        }
+    }
+    // The sign of a kind of loot, white in a grey circle: a pill, a diamond, bills. Drawn here, as ViceHook cannot read the
+    // format of the game's own signs. False if there is none to draw.
+    bool sign(core::Kind kind, float x, float y, float size) {
+        if (!direct.all() || kind == core::OTHER) return false;
+        constexpr uint32_t GROUND = 0x5C5966FF;
+        constexpr float HALF = 3.1415927f;
+        std::vector<float> all;
+        arc(all, 0.5f, 0.5f, 0.5f, 0.5f, 0, 2 * HALF, 40);
+        shape(x, y, size, all, GROUND);
+        x += size * 0.1f, y += size * 0.1f, size *= 0.8f;
+        if (kind == core::NARCOTICS) {
+            constexpr float LEFT_X = 0.348f, LEFT_Y = 0.61f, RIGHT_X = 0.648f, RIGHT_Y = 0.395f, R = 0.15f, INNER = 0.092f;
+            const float down = std::atan2(LEFT_X - RIGHT_X, RIGHT_Y - LEFT_Y) + HALF;  // across the pill, towards its lower side
+            const float cut_x = (LEFT_X + RIGHT_X) / 2, cut_y = (LEFT_Y + RIGHT_Y) / 2;
+            all.clear();
+            arc(all, LEFT_X, LEFT_Y, R, R, down, HALF, 14), arc(all, RIGHT_X, RIGHT_Y, R, R, down + HALF, HALF, 14);
+            shape(x, y, size, all, WHITE);
+            all.clear();
+            arc(all, LEFT_X, LEFT_Y, INNER, INNER, down, HALF, 12);
+            all.insert(all.end(), {cut_x - INNER * std::cos(down), cut_y - INNER * std::sin(down), cut_x + INNER * std::cos(down), cut_y + INNER * std::sin(down)});
+            shape(x, y, size, all, GROUND);
+        } else if (kind == core::JEWELRY) {
+            shape(x, y, size, {0.28f, 0.21f, 0.72f, 0.21f, 0.855f, 0.38f, 0.505f, 0.815f, 0.145f, 0.38f}, WHITE);
+            shape(x, y, size, {0.305f, 0.28f, 0.40f, 0.28f, 0.375f, 0.35f, 0.246f, 0.35f}, GROUND);
+            shape(x, y, size, {0.455f, 0.28f, 0.555f, 0.28f, 0.58f, 0.35f, 0.43f, 0.35f}, GROUND);
+            shape(x, y, size, {0.61f, 0.28f, 0.70f, 0.28f, 0.758f, 0.35f, 0.63f, 0.35f}, GROUND);
+            shape(x, y, size, {0.246f, 0.414f, 0.365f, 0.414f, 0.426f, 0.632f}, GROUND);
+            shape(x, y, size, {0.43f, 0.414f, 0.578f, 0.414f, 0.504f, 0.68f}, GROUND);
+            shape(x, y, size, {0.641f, 0.414f, 0.762f, 0.414f, 0.578f, 0.632f}, GROUND);
+        } else {
+            shape(x, y, size, {0.14f, 0.504f, 0.64f, 0.223f, 0.86f, 0.348f, 0.86f, 0.38f, 0.367f, 0.664f, 0.14f, 0.535f}, WHITE);
+            shape(x, y, size, {0.14f, 0.61f, 0.367f, 0.727f, 0.86f, 0.457f, 0.86f, 0.496f, 0.367f, 0.78f, 0.14f, 0.652f}, WHITE);
+            all.clear();
+            arc(all, 0.5f, 0.422f, 0.115f, 0.064f, 0, 2 * HALF, 24);
+            shape(x, y, size, all, GROUND);
+        }
+        return true;
+    }
     static KeroTextStyleV1 style(float cap, uint32_t color, uint32_t flags = 0) {
         KeroTextStyleV1 s = KEROSENE_TEXT_STYLE(cap / 0.7f, color);  // capitals are 0.7 of the size
         s.font = KEROSENE_FONT_CONDENSED;
@@ -369,12 +470,11 @@ private:
     }
     // Next to the number of a bag: the bar tells the rest
     std::string level(double fill) const { return fill < 0 ? "?" : fill > FULL ? t->full : ""; }
-    void bar(float x, float y, float w, float h, double fill, double more = 0) {
-        rect(x, y, w, h, INK);
-        rect(x + 2, y + 2, w - 4, h - 4, 0xD6D1CEFF);
-        const float full = (w - 4) * float(std::clamp(fill, 0.0, 1.0));
-        rect(x + 2, y + 2, full, h - 4, INK);
-        if (more > 0) rect(x + 2 + full, y + 2, std::min((w - 4) * float(more), w - 4 - full), h - 4, 0xD9743CFF);
+    void bar(float x, float y, float w, float h, double fill, double more = 0, bool dark = false) {
+        rect(x, y, w, h, 0x14121A73);
+        const float full = w * float(std::clamp(fill, 0.0, 1.0));
+        rect(x, y, full, h, dark ? INK : WHITE);
+        if (more > 0) rect(x + full, y, std::min(w * float(more), w - full), h, 0xD9743CFF);
     }
 
     std::string key_name(Action a) const {
@@ -441,125 +541,190 @@ private:
         }
     }
 
-    void draw_rows(float x, float y, float w, int chosen, int rows) {
-        const std::vector<Row>& list = bags[bag].rows;
-        const int count = int(list.size()), first = chosen >= 0 ? top(TOP_LOOT, chosen, rows, count) : 0;
-        for (int i = first; i < std::min(first + rows, count); ++i) {
-            const Row& r = list[i];
-            const float at = y + float(i - first) * LINE;
-            const bool on = i == chosen;
-            if (phase == LOOT) zones.push_back({x, at, w, LINE, ACCEPT, [this, i] { row = i; }, nullptr});
-            else if (phase == BAGS) zones.push_back({x, at, w, LINE, ACCEPT, nullptr, [this, i] { row = i; }});
-            if (on) rect(x, at, w, 56, DARK);
-            else if (i > first) rect(x + 18, at, w - 36, 1.5f, 0x00000026);
-            const uint32_t color = on ? WHITE : INK;
-            text(form("%lldx %s", (long long)r.quantity, host.name(r.item).c_str()), x + 20, at + 18, 21, color, KEROSENE_TEXT_LEFT, w - 200);
-            const double price = host.price(r.item);
-            if (price > 0) text(money(price * double(r.quantity)), x + w - 20, at + 18, 21, color, KEROSENE_TEXT_RIGHT);
-        }
-        if (count > rows) text(form("%d/%d", chosen >= 0 ? chosen + 1 : rows, count), x + w - 20, y + float(rows) * LINE + 10, 15, GREY, KEROSENE_TEXT_RIGHT);
-    }
     std::string state() const { return busy ? std::string("   ") + t->moving : note.empty() ? "" : "   " + note; }
 
+    struct Tile {
+        uint64_t key = 0;
+        std::string words, name, worth;  // the name stands in the place of a missing picture
+        bool on = false, wide = false, low = false, has_worth = false;  // wide: a photo; low: there is something written above
+    };
+    // A picture above, words below, a white frame around the chosen one
+    void tile(float x, float y, float w, float h, const Tile& c) {
+        const float foot = c.has_worth ? FOOT_H + 24 : FOOT_H, high = h - foot;
+        if (c.on) rect(x - 4, y - 4, w + 8, h + 8, WHITE), rect(x, y, w, high, 0x969198FF);
+        rect(x, y, w, high, c.on ? CHOSEN : TILE);
+        rect(x, y + high, w, foot, FOOT);
+        bool shown;
+        if (c.wide) {  // twice as wide as high: fills the tile, cut left and right
+            shown = picture(c.key, x, y, w, high, c.on ? 1 : 0.75f, std::max(0.5f - w / high / 4, 0.f));
+        } else {
+            const float size = high * (c.low ? 0.7f : 0.86f);
+            shown = picture(c.key, x + (w - size) / 2, y + (c.low ? 20 : (high - size) / 2), size, size, c.on ? 1 : 0.8f);
+        }
+        if (!shown) text(c.name, x + 8, y + high / 2 - 7, 14, c.on ? INK : WHITE, KEROSENE_TEXT_LEFT, w - 16);
+        text(c.words, x + w / 2, y + high + (FOOT_H - 19) / 2, 19, WHITE, KEROSENE_TEXT_CENTER, w - 12);
+        text(c.worth, x + w / 2, y + high + FOOT_H + 1, 15, MUTED, KEROSENE_TEXT_CENTER, w - 12);
+    }
+    // How many tiles of loot fit beside a panel of this width
+    int across(float side) const { return std::max(int((width - 2 * X0 - side - 30 + GAP) / (LOOT_W + GAP)), 1); }
+
+    void draw_loot(const Shown& b, float side) {
+        const int in_line = across(side), count = int(b.rows.size()), chosen = phase == BAGS ? -1 : row;
+        const int line = top(TOP_LOOT, std::max(chosen, 0) / in_line, LINES, (count + in_line - 1) / in_line);
+        for (int i = line * in_line; i < std::min((line + LINES) * in_line, count); ++i) {
+            const Row& r = b.rows[i];
+            const int at = i - line * in_line;
+            const float x = X0 + float(at % in_line) * (LOOT_W + GAP), y = HEAD + 50 + float(at / in_line) * (LOOT_H + GAP);
+            if (phase == LOOT) zones.push_back({x, y, LOOT_W, LOOT_H, ACCEPT, [this, i] { row = i; }, nullptr});
+            else if (phase == BAGS) zones.push_back({x, y, LOOT_W, LOOT_H, ACCEPT, nullptr, [this, i] { row = i; }});
+            const double price = host.price(r.item);
+            Tile c;
+            c.key = pictures::of_loot(r.item), c.words = form("%lld", (long long)r.quantity), c.name = host.name(r.item), c.on = i == chosen;
+            c.has_worth = true, c.worth = price > 0 ? money(price * double(r.quantity)) : "";
+            tile(x, y, LOOT_W, LOOT_H, c);
+        }
+        if (count > LINES * in_line) text(form("%d/%d", std::max(chosen, 0) + 1, count), X0, HEAD + 50 + LINES * (LOOT_H + GAP) + 4, 15, MUTED);
+    }
+
+    // The game's words for an animal, "Canada Goose (Pristine)", in two parts
+    std::pair<std::string, std::string> animal(const Shown& b) const {
+        std::string name = host.animal(b.item), condition;
+        const size_t open = name.rfind('(');
+        if (open != std::string::npos && open > 1 && name.back() == ')') {
+            condition = name.substr(open + 1, name.size() - open - 2);
+            name.erase(name.find_last_not_of(' ', open - 1) + 1);
+        }
+        return {name.empty() ? t->animal : name, condition};
+    }
+
+    void draw_cards() {
+        const int fit = std::max(int((width - 2 * X0 + GAP) / (CARD_W + GAP)), 1), shown = std::min(int(bags.size()), fit);
+        const int first = top(TOP_BAGS, bag, shown, int(bags.size()));
+        for (int i = first; i < first + shown; ++i) {
+            const Shown& b = bags[i];
+            const float x = X0 + float(i - first) * (CARD_W + GAP), y = TOP;
+            if (phase == BAGS) zones.push_back({x, y, CARD_W, CARD_H, ACCEPT, [this, i] { bag = i; }, nullptr});
+            Tile c;
+            c.on = i == bag;
+            if (b.other) {
+                const auto [name, condition] = animal(b);
+                c.key = pictures::of_animal(b.model), c.name = name, c.wide = true;
+                c.words = host.price(b.item) > 0 ? worth(i) : condition;
+                tile(x, y, CARD_W, CARD_H, c);
+                continue;
+            }
+            const double fill = core::fill_of(b.bag);
+            c.key = pictures::BAG, c.words = worth(i), c.low = true;
+            tile(x, y, CARD_W, CARD_H, c);
+            text(c.on || phase == BAGS ? form(t->bag, i + 1) : form("%d", i + 1), x + 10, y + 9, 13, c.on ? INK : WHITE);
+            text(level(fill), x + CARD_W - 10, y + 9, 13, c.on ? 0xB04818FF : 0xFFBE8CFF, KEROSENE_TEXT_RIGHT);
+            bar(x + 10, y + CARD_H - FOOT_H - 14, CARD_W - 20, 7, fill, 0, c.on);
+        }
+    }
+
+    // As in the game: how full the bag is, and what each kind of its loot is worth
+    void draw_side(const Shown& b) {
+        const float x = width - X0 - SIDE, y = HEAD;
+        const double fill = core::fill_of(b.bag);
+        const std::string full = level(fill);
+        rect(x, y, SIDE, 254, PANEL);
+        text(t->capacity + (full.empty() ? "" : " (" + full + ")"), x + 20, y + 20, 20, WHITE);
+        bar(x + 20, y + 52, SIDE - 40, 14, fill);
+        double sums[core::KINDS] = {};
+        bool unknown[core::KINDS] = {};
+        for (const Row& r : b.rows) {
+            const core::Kind kind = core::kind_of(r.item);
+            const double price = host.price(r.item);
+            sums[kind] += price * double(r.quantity), unknown[kind] = unknown[kind] || price <= 0;
+        }
+        const std::pair<core::Kind, const char*> kinds[] = {{core::NARCOTICS, t->narcotics}, {core::JEWELRY, t->jewelry}, {core::MONEY, t->money}};
+        for (int i = 0; i < 3; ++i) {
+            const auto [kind, word] = kinds[i];
+            const float at = y + 78 + float(i) * 57;
+            if (i) rect(x + 20, at, SIDE - 40, 1.5f, 0xFFFFFF4D);
+            const float left = sign(kind, x + 20, at + 10, 38) ? 52 : 0;
+            text(word, x + 20 + left, at + 19, 20, WHITE);
+            text(unknown[kind] ? "?" : money(sums[kind]), x + SIDE - 20, at + 19, 20, WHITE, KEROSENE_TEXT_RIGHT);
+        }
+    }
+
+    // Everything but the buttons, which it returns
     std::vector<Hint> draw_bags() {
         const std::string all = worth();
         const int animals = int(std::count_if(bags.begin(), bags.end(), [](const Shown& b) { return b.other; }));
-        text(form(t->count, int(bags.size()) - animals) + (animals ? "   " + form(t->animals, animals) : "") + (bags.empty() ? "" : "   " + all) + state(), X0, 176, 20, PALE);
-        std::vector<Hint> list;
+        text(form(t->count, int(bags.size()) - animals) + (animals ? "   " + form(t->animals, animals) : "") + (all.empty() ? "" : "   " + all) + state(), X0, 170, 20, MUTED);
         const bool any = bag < int(bags.size());
-        if (any && bags[bag].other) list.push_back({{ALT}, t->take});
-        else if (any) list.push_back({{ACCEPT}, t->open});
-        if (any && can_take(bags[bag])) list.push_back({{ALT}, t->take_bag});
-        if (host.can_tidy()) list.push_back({{EXTRA}, t->tidy});
-        if (own > 0) list.push_back({{TAB_RIGHT}, t->store});
-        list.push_back({{BACK}, t->leave});
+        std::vector<Hint> list;
+        if (phase == LOOT) {
+            list = {{{ACCEPT}, t->choose}, {{BACK}, t->back}};
+        } else if (phase == TO) {
+            list = {{{ACCEPT}, t->confirm}, {{TAB_LEFT, TAB_RIGHT}, t->least_most}, {{BACK}, t->back}};
+        } else {
+            if (any && bags[bag].other) list.push_back({{ALT}, t->take});
+            else if (any) list.push_back({{ACCEPT}, t->open});
+            if (any && can_take(bags[bag])) list.push_back({{ALT}, t->take_bag});
+            if (host.can_tidy()) list.push_back({{EXTRA}, t->tidy});
+            if (own > 0) list.push_back({{TAB_RIGHT}, own > 1 ? t->store_all : t->store});
+            list.push_back({{BACK}, t->leave});
+        }
         if (!any) {
-            rect(X0, TOP, 760, 72, DARK);
+            rect(X0, TOP, 760, 72, PANEL);
             text(t->empty, X0 + 20, TOP + 24, 26, WHITE);
             return list;
         }
-        const int shown = std::min(int(bags.size()), CARDS), first = top(TOP_BAGS, bag, CARDS, int(bags.size()));
-        const float w = std::min((width - 2 * X0 - float(shown - 1) * GAP) / float(shown), 330.f);
-        for (int i = first; i < first + shown; ++i) {
-            const bool on = i == bag;
-            const float x = X0 + float(i - first) * (w + GAP), y = TOP - (on ? 12 : 0);
-            const double fill = core::fill_of(bags[i].bag);
-            zones.push_back({x, TOP - 12, w, 186, ACCEPT, [this, i] { bag = i; }, nullptr});
-            if (on) rect(x - 5, y - 5, w + 10, 184, WHITE);
-            rect(x, y, w, 72, on ? DARK : 0x565261F0);
-            rect(x, y + 72, w, 102, on ? 0xE9E5E2FF : 0xC8C4C2D9);
-            if (bags[i].other) {
-                std::string name = host.animal(bags[i].item), condition;  // "Canada Goose (Pristine)"
-                const size_t open = name.rfind('(');
-                if (open != std::string::npos && open > 1 && name.back() == ')') {
-                    condition = name.substr(open + 1, name.size() - open - 2);
-                    name.erase(name.find_last_not_of(' ', open - 1) + 1);
-                }
-                text(name.empty() ? t->animal : name, x + 16, y + 26, 22, WHITE, KEROSENE_TEXT_LEFT, w - 32);
-                text(condition, x + 16, y + 92, 20, INK, KEROSENE_TEXT_LEFT, w - 32);
-                if (host.price(bags[i].item) > 0) text(worth(i), x + 16, y + 133, 21, INK);
-                continue;
-            }
-            text(form(t->bag, i + 1), x + 16, y + 26, 22, WHITE);
-            text(level(fill), x + w - 16, y + 26, 22, WHITE, KEROSENE_TEXT_RIGHT);
-            bar(x + 16, y + 92, w - 32, 18, fill);
-            text(worth(i), x + 16, y + 133, 21, INK);
+        draw_cards();
+        const Shown& b = bags[bag];
+        if (b.other) {
+            const auto [name, condition] = animal(b);
+            text(name + (condition.empty() ? "" : "   " + condition), X0, HEAD, 28, WHITE);
+            return list;
         }
-        if (bags[bag].other) return list;
-        const int count = int(bags[bag].rows.size());
-        const float wide = std::min(width - 2 * X0, 760.f);
-        rect(X0, TOP + 206, wide, float(std::min(count, ROWS_SHOWN)) * LINE + 24 + (count > ROWS_SHOWN ? 24 : 0), LIGHT);
-        draw_rows(X0, TOP + 218, wide, -1, ROWS_SHOWN);
+        if (phase == BAGS) {
+            text(form(t->bag, bag + 1), X0, HEAD, 28, WHITE);
+            draw_loot(b, SIDE);
+            draw_side(b);
+            return list;
+        }
+        const Row& loot = b.rows[row];
+        const float side = phase == TO ? SIDE_TO : SIDE, left = sign(core::kind_of(loot.item), X0, HEAD - 4, 38) ? 50 : 0;
+        text(host.name(loot.item), X0 + left, HEAD, 28, WHITE, KEROSENE_TEXT_LEFT, width - 2 * X0 - side - 40 - left);
+        draw_loot(b, side);
+        if (phase == LOOT) draw_side(b);
+        else draw_places(loot);
         return list;
     }
 
-    std::vector<Hint> draw_loot_of() {
-        const Shown& b = bags[bag];
-        const std::string name = form(t->bag, bag + 1), price_of_all = worth(bag);
-        const double fill = core::fill_of(b.bag);
-        const int rows = phase == TO ? FEW : ROWS_SHOWN, count = int(b.rows.size());
-        float w = 760;
-        text(name + state(), X0, 176, 20, PALE);
-        rect(X0, TOP, w, 72, DARK);
-        text(name + "   " + price_of_all, X0 + 20, TOP + 24, 26, WHITE);
-        text(level(fill), X0 + w - 20, TOP + 24, 26, WHITE, KEROSENE_TEXT_RIGHT);
-        rect(X0, TOP + 72, w, 66 + float(std::min(count, rows)) * LINE + 12 + (count > rows ? 24 : 0), LIGHT);
-        bar(X0 + 20, TOP + 94, w - 40, 22, fill);
-        draw_rows(X0, TOP + 138, w, row, rows);
-        if (phase == LOOT) return {{{ACCEPT}, t->choose}, {{BACK}, t->back}};
-
-        const Row& loot = b.rows[row];
-        const float x = X0 + w + 30;
-        w = std::min(width - X0 - x, 700.f);
-        rect(x, TOP, w, 72, DARK);
+    // How many, and where to
+    void draw_places(const Row& loot) {
+        const float w = SIDE_TO, x = width - X0 - w, up = HEAD;
         const double price = host.price(loot.item);
-        text(std::string(t->quantity) + (price > 0 ? "   " + money(price * double(n)) : ""), x + 20, TOP + 24, 24, WHITE);
+        rect(x, up, w, 72, FOOT);
+        text(std::string(t->quantity) + (price > 0 ? "   " + money(price * double(n)) : ""), x + 20, up + 24, 24, WHITE);
         const auto arrow = [&](float at, float dir, uint32_t color) {
-            const float line[] = {at - dir * 5, TOP + 26, at + dir * 5, TOP + 36, at - dir * 5, TOP + 46};
+            const float line[] = {at - dir * 5, up + 26, at + dir * 5, up + 36, at - dir * 5, up + 46};
             api->draw_lines(api->context, line, 3, 4, color, 0);
         };
         arrow(x + w - 174, -1, n > 1 ? WHITE : GREY);
-        text(form("%lld / %lld", (long long)n, (long long)loot.quantity), x + w - 102, TOP + 24, 24, WHITE, KEROSENE_TEXT_CENTER);
+        text(form("%lld / %lld", (long long)n, (long long)loot.quantity), x + w - 102, up + 24, 24, WHITE, KEROSENE_TEXT_CENTER);
         arrow(x + w - 30, 1, n < loot.quantity ? WHITE : GREY);
-        rect(x, TOP + 72, w, float(std::min(int(places.size()), PLACES)) * LINE + 24, LIGHT);
-        zones.push_back({x + w - 200, TOP, 52, 72, LEFT, nullptr, nullptr});
-        zones.push_back({x + w - 56, TOP, 52, 72, RIGHT, nullptr, nullptr});
+        rect(x, up + 72, w, float(std::min(int(places.size()), PLACES)) * LINE + 24, PANEL);
+        zones.push_back({x + w - 200, up, 52, 72, LEFT, nullptr, nullptr});
+        zones.push_back({x + w - 56, up, 52, 72, RIGHT, nullptr, nullptr});
         const int first = top(TOP_TO, to, PLACES, int(places.size()));
         for (int i = first; i < std::min(int(places.size()), first + PLACES); ++i) {
             const Place& p = places[i];
             const bool on = i == to, fits = p.most >= n;
-            const float y = TOP + 84 + float(i - first) * LINE;
+            const float y = up + 84 + float(i - first) * LINE;
             zones.push_back({x, y, w, LINE, ACCEPT, [this, i] { to = i; }, nullptr});
-            if (on) rect(x, y, w, 56, DARK);
-            const uint32_t color = fits ? on ? WHITE : INK : on ? 0xA09BA8FF : GREY;
+            if (on) rect(x, y, w, 56, WHITE);
+            const uint32_t color = fits ? on ? INK : WHITE : on ? 0x7A7582FF : GREY;
             text(p.bag >= 0 ? form(t->bag, p.bag + 1) : t->take, x + 20, y + 18, 21, color);
             std::string words = t->no_room;
-            if (fits && p.bag >= 0) words = "", bar(x + w - 180, y + 19, 160, 18, p.fill, p.size * double(n));  // how full it would be
+            if (fits && p.bag >= 0) words = "", bar(x + w - 180, y + 20, 160, 16, p.fill, p.size * double(n), on);  // how full it would be
             else if (fits) words = n <= p.room.carried ? t->carried_bag : p.room.carried > 0 ? t->carried_new : n <= p.room.one ? t->new_bag : t->two_new;
             else if (p.bag < 0 && p.room.both && p.most <= 0) words = t->hands_full;
             text(words, x + w - 20, y + 18, 21, color, KEROSENE_TEXT_RIGHT);
         }
-        return {{{ACCEPT}, t->confirm}, {{TAB_LEFT, TAB_RIGHT}, t->least_most}, {{BACK}, t->back}};
     }
 };
 

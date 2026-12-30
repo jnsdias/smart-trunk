@@ -13,6 +13,8 @@ main = swap(main, 'local Core = require("smart_trunk_core")\n',
             f"local Core = (function() -- scripts/lib/smart_trunk_core.luau\n{core}end)()\n")
 main = swap(main, 'local Screen = require("smart_trunk_screen")\n',
             f"local Screen = (function() -- scripts/lib/smart_trunk_screen.luau\n{read('scripts/lib/smart_trunk_screen.luau')}end)()\n")
+main = swap(main, 'Core.Pictures = require("smart_trunk_pictures")\n',
+            f"Core.Pictures = (function() -- scripts/lib/smart_trunk_pictures.luau\n{read('scripts/lib/smart_trunk_pictures.luau')}end)()\n")
 main = swap(main, '''-- Install: copy smart_trunk.luau to VISE's "scripts" folder and the files of lib to "scripts/lib".''',
             '''-- Install: copy this file to VISE's "scripts" folder. Made by build.py, change the files in scripts/ instead.''')
 licence = "".join(f"-- {line}".rstrip() + "\n" for line in read("LICENSE").splitlines())

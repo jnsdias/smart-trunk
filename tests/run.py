@@ -9,7 +9,7 @@ here = pathlib.Path(__file__).parent
 scripts = here.parent / "scripts"
 read = lambda p: pathlib.Path(p).read_text(encoding="utf8")
 bundle = "local SOURCES = {}\n"
-for name, path in {"core": scripts / "lib/smart_trunk_core.luau", "main": here.parent / "dist/smart_trunk.luau", "menu": sys.argv[2],
+for name, path in {"core": scripts / "lib/smart_trunk_core.luau", "pictures": scripts / "lib/smart_trunk_pictures.luau", "main": here.parent / "dist/smart_trunk.luau", "menu": sys.argv[2],
                    **{p.stem: p for p in pathlib.Path(sys.argv[2]).parent.glob("ui_kit*.luau")}}.items():
     # Each file becomes a function that gets its globals from the test
     bundle += f"SOURCES.{name} = function(vise, require)\nlocal os, io, debug_ = nil, nil, nil -- VISE has none\n{read(path)}\nend\n"

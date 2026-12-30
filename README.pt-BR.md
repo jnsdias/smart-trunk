@@ -31,12 +31,12 @@ O menu só mostra as opções que valem para a forma escolhida.
 
 Desligado por padrão. Ligue **Gerenciar as bolsas** no menu, abra o porta-malas e aperte o botão da lista do próprio jogo (**X**, **Quadrado** ou **Espaço**). No lugar dela, abre uma tela em que você pode:
 
-- Ver o que há em cada bolsa, quanto está cheia e quanto vale.
+- Ver o que há em cada bolsa, quanto está cheia e quanto vale, com as imagens do próprio jogo para as bolsas, os itens e os animais.
 - Mover saque de uma bolsa para outra, na quantidade que quiser.
 - Pegar uma bolsa inteira ou só parte do saque. Ele vai para uma bolsa que você carrega ou para uma nova. O limite continua sendo de duas bolsas.
-- Guardar as bolsas que você carrega, também em um porta-malas vazio.
+- Colocar no porta-malas as bolsas que você carrega, mesmo que ele esteja vazio.
 - Organizar tudo com um botão. Se não der para liberar uma bolsa, os itens iguais são agrupados.
-- Ver os animais que você caçou e tirá-los do porta-malas. Com um animal nas mãos, o botão continua sendo do jogo, e você o guarda como sempre.
+- Ver os animais que você caçou e tirá-los do porta-malas. Com um animal nas mãos, o botão continua sendo do jogo, e você o guarda como sempre. O mesmo vale para uma pessoa desacordada: o botão coloca e retira, como sem o mod.
 
 Não há animação: a bolsa ou o animal simplesmente aparece no personagem.
 
@@ -47,7 +47,7 @@ Não há animação: a bolsa ou o animal simplesmente aparece no personagem.
 | Voltar, sair | **B** | **Círculo** | **Esc** | Clique direito |
 | Pegar a bolsa | **X** | **Quadrado** | **Espaço** | Clicar na legenda |
 | Organizar | **Y** | **Triângulo** | **F** | Clicar na legenda |
-| Guardar as suas bolsas | **RB** | **R1** | **E** | Clicar na legenda |
+| Colocar as suas bolsas | **RB** | **R1** | **E** | Clicar na legenda |
 | Quantidade: um, máximo | **LB**, **RB** | **L1**, **R1** | **Q**, **E** | Clicar na legenda |
 
 ## Quando ele organiza?
@@ -79,7 +79,7 @@ Instale apenas uma das duas versões.
 
 ### VISE
 
-Baixe `smart_trunk-1.2.2.zip` no [VISE Mods](https://vise.website/mod/smart-trunk) ou na [página de releases](https://github.com/jnsdias/smart-trunk/releases/latest).
+Baixe `smart_trunk-1.3.0.zip` no [VISE Mods](https://vise.website/mod/smart-trunk) ou na [página de releases](https://github.com/jnsdias/smart-trunk/releases/latest).
 
 **Manual:** extraia o zip na pasta onde fica a pasta `scripts` do VISE, para que o arquivo fique em `scripts/smart_trunk.luau`. No LarpMoreBetter 0.8, é a pasta `bin`. No 0.9, pode ser a pasta principal, ao lado do `larp.exe`.
 
@@ -89,7 +89,7 @@ Para desinstalar, apague `scripts/smart_trunk.luau`.
 
 ### Kerosene
 
-Baixe `SmartTrunk-Kerosene-1.2.2.zip` na [página de releases](https://github.com/jnsdias/smart-trunk/releases/latest) e extraia `SmartTrunk.asi` na sua pasta `mods`, ao lado do `Kerosene.asi`.
+Baixe `SmartTrunk-Kerosene-1.3.0.zip` na [página de releases](https://github.com/jnsdias/smart-trunk/releases/latest) e extraia `SmartTrunk.asi` na sua pasta `mods`, ao lado do `Kerosene.asi`.
 
 **Pelo jogo:** instale pelo [Workshop do Kerosene](https://kerosene.gg/workshop/addons/smart-trunk/) (**Main Menu > Workshop**), que também mantém o mod atualizado.
 
@@ -131,6 +131,7 @@ No menu do VISE, em **Extensions > Smart Trunk**, ou no menu do Kerosene, em **A
 - Código do inventário e tamanhos dos itens adaptados do [Merge Da Bags](https://github.com/NaveeleaL/VItamins) 1.0.4, de NaveeleaL (MIT)
 - Criação de bolsa com base no Real Garages VI, de korpsicle (MIT), e bolsa no personagem com base no ViceNET, de trevaun23 (MIT)
 - Na versão do VISE, a tela é desenhada com o UI kit que vem com o [VISE](https://github.com/letilav0/VISE)
+- Qual imagem do jogo pertence a cada item: lista de [afkarxyz](https://github.com/afkarxyz), do Kerosene (MIT). As imagens são carregadas do seu próprio jogo e não fazem parte do mod
 - Estrutura do inventário: addon Stash Bag, de Maxello1, e [Kerosene](https://github.com/ACDevkit/Kerosene), de ACDevkit (MIT)
 
 [Licença MIT](LICENSE). Projeto não oficial, sem ligação com a Rockstar Games ou a Take-Two.

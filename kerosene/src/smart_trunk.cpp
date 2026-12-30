@@ -24,7 +24,7 @@
 
 #define ADDON_ID "io.github.jnsdias.smart-trunk"
 #define ADDON_NAME "Smart Trunk"
-#define ADDON_VERSION "1.2.2"
+#define ADDON_VERSION "1.3.0"
 
 using core::Bag;
 using core::Guid;
@@ -151,6 +151,9 @@ enum Native : uint64_t {
     CARRIABLE_WAY = 0x1B73B694CB0FF758,
     INVENTORY_USE_ITEM = 0x57630A15EAAA0AC4,
     SET_ENTITY_VISIBLE = 0x37B27ED0E86B4B03,
+    // The screen also works without these
+    GET_ENTITY_MODEL = 0x6DEF2C9A2589560C,
+    IS_PED_HUMAN = 0x566D8862467FF9E2,
 };
 constexpr Native NEEDED_FOR_ANIMALS[] = {CARRIABLE_WAY, INVENTORY_USE_ITEM, SET_ENTITY_VISIBLE};
 constexpr Native NEEDED_FOR_SCREEN[] = {GET_VEHICLE_DOOR_ANGLE_RATIO, INVENTORY_ADD_ITEM_BY_GUID, SET_ITEM_FOR_ENTITY, GET_ITEM_OF_ENTITY,
@@ -336,6 +339,7 @@ struct Mod {
     bool animals_ok = true;
     Entity bodies_car;            // whose are these?
     std::vector<Body> bodies;     // what lies in it
+    std::vector<Entity> persons;  // people carried at a trunk
     double bodies_timer = 0;
     int bodies_failed = 0;
     bool early = false;           // the X is ours although the bags are not read yet
@@ -1109,7 +1113,11 @@ bool look_into(const Entity& car, std::vector<Body>& all) {
         if (!get(holds + 0x58 + i * 0x90, body.ref)) continue;
         const uint64_t thing = entity_at(body.ref);
         if (!thing || !handle_of(thing, body.handle)) continue;
-        if (const uint64_t item = part_of(body.ref, IS_ITEM)) get(item + 0x1038, body.item);
+        if (const uint64_t item = part_of(body.ref, IS_ITEM)) {
+            get(item + 0x1038, body.item);
+            // Kept there as two numbers of 8 bytes, each with its halves the other way round than in a record
+            if (body.item.v[0] != 0x80000000 && body.item.v[1] == 0x80000000) std::swap(body.item.v[0], body.item.v[1]), std::swap(body.item.v[2], body.item.v[3]);
+        }
         all.push_back(body);
     }
     return true;
@@ -1867,6 +1875,29 @@ void hand_over() {
     }
 }
 
+// A person carried here who now lies in the car: only the game's own X gets them out again. They are not in the list of what
+// lies in the car, so it goes by who was in the hands and is still at the car.
+void note_person() {
+    Entity held;
+    if (!hands_taken(&held) || !held.valid() || !nativeExists(IS_PED_HUMAN) || !yes(IS_PED_HUMAN, held)) return;
+    if (std::any_of(g->persons.begin(), g->persons.end(), [&](const Entity& e) { return same(e, held); })) return;
+    g->persons.push_back(held);
+    log("a person is carried");
+}
+bool person_here() {
+    std::vector<Entity>& all = g->persons;
+    all.erase(std::remove_if(all.begin(), all.end(), [](const Entity& e) { return !valid(e); }), all.end());
+    if (all.empty()) return false;
+    Entity held;
+    hands_taken(&held);
+    const Vector3 c = at_offset(g->car, 0, 0, 0);
+    return std::any_of(all.begin(), all.end(), [&](const Entity& e) {
+        if (same(e, held)) return false;
+        const Vector3 p = vh::invoke<Vector3>(GET_ENTITY_COORDS, e, 0);
+        return (p.x - c.x) * (p.x - c.x) + (p.y - c.y) * (p.y - c.y) + (p.z - c.z) * (p.z - c.z) < 16;
+    });
+}
+
 // The bodies in the car the player stands at. True: something else lies in it than before.
 bool follow(double dt) {
     const bool on = g->at_trunk && g->options.browse && !g->options.automatic && g->screen_ok && g->animals_ok && !reader.dead && reader.base;
@@ -2084,7 +2115,7 @@ std::vector<screen::Shown> bags_shown() {
     if (here != g->trunks.end() && here->second == g->car_id)
         for (const Body& body : g->bodies) {
             auto mine = std::find_if(animals.begin(), animals.end(), [&](const screen::Shown& a) { return a.bag.id == body.item; });
-            if (mine == animals.end() && body.item.empty())  // not linked yet: the one no other animal has
+            if (mine == animals.end())  // not linked yet, or still with the item it had before: the one no other animal has
                 mine = std::find_if(animals.begin(), animals.end(), [&](const screen::Shown& a) { return a.body.empty() && !linked(a.bag.id); });
             if (mine == animals.end()) {
                 mine = animals.emplace(animals.end());
@@ -2093,6 +2124,7 @@ std::vector<screen::Shown> bags_shown() {
                 if (body.item.empty()) memcpy(mine->bag.id.v, &body.handle, 16);
             }
             memcpy(mine->body.v, &body.handle, 16);
+            if (nativeExists(GET_ENTITY_MODEL)) mine->model = vh::invoke<uint64_t>(GET_ENTITY_MODEL, body.handle);
         }
     std::move(animals.begin(), animals.end(), std::back_inserter(list));
     return list;
@@ -2439,6 +2471,7 @@ void update_prompt(double dt) {
         hide_prompt();
         return;
     }
+    if (g->screen_ok) note_person();
     if (g->screen.is_open || g->has_taking) {
         reason(g->has_taking ? "loot is being taken" : "the screen is open");
         hide_prompt();
@@ -2457,7 +2490,7 @@ void update_prompt(double dt) {
     }
     if (!g->has_snapshot || !has_doors()) {
         reason(g->has_snapshot ? "no doors, no trunk" : "bags not read yet");
-        g->early = !g->has_snapshot && manages() && g->behind_for < 8 && has_doors() && !hands_taken() &&  // not for ever
+        g->early = !g->has_snapshot && manages() && g->behind_for < 8 && has_doors() && !hands_taken() && !person_here() &&  // not for ever
                    vh::invoke<float>(GET_VEHICLE_DOOR_ANGLE_RATIO, g->car, 5) >= LID_OPEN;
         hide_prompt();
         return;
@@ -2468,7 +2501,7 @@ void update_prompt(double dt) {
         hide_prompt();
         return;
     }
-    const bool others = can_browse(place->first) && hands_taken(), browse = can_browse(place->first) && !others;
+    const bool person = person_here(), others = can_browse(place->first) && (hands_taken() || person), browse = can_browse(place->first) && !others;
     if (others) g->game_list = false;
     if (browse) {
         const bool open = vh::invoke<float>(GET_VEHICLE_DOOR_ANGLE_RATIO, g->car, 5) >= LID_OPEN;
@@ -2484,7 +2517,7 @@ void update_prompt(double dt) {
             return;
         }
     } else if (others) {
-        reason("something else is carried, X is the game's");
+        reason(person ? "a person is in the car, X is the game's" : "something else is carried, X is the game's");
         hide_prompt();
         g->has_x = false;
         return;
@@ -2722,8 +2755,13 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
             g->screen_ok = false;
             log("no screen of the bags, native %016llX is missing", (unsigned long long)native);
         }
-    if (const HMODULE vicehook = GetModuleHandleA("ViceHook.dll"))
-        label_of = reinterpret_cast<decltype(label_of)>(reinterpret_cast<void*>(GetProcAddress(vicehook, "textLabelGet")));
+    if (const HMODULE vicehook = GetModuleHandleA("ViceHook.dll")) {
+        const auto find = [&](auto& function, const char* name) { function = reinterpret_cast<std::decay_t<decltype(function)>>(reinterpret_cast<void*>(GetProcAddress(vicehook, name))); };
+        find(label_of, "textLabelGet");
+        screen::Direct& d = screen::direct;
+        find(d.rect, "drawRect"), find(d.poly, "drawPoly"), find(d.create, "createTexture"), find(d.image, "drawImage"), find(d.part, "drawImagePart"), find(d.info, "getImageInfo");
+        if (!d.all()) log("no pictures on the screen, this ViceHook is too old for them");
+    }
     for (Native native : NEEDED_FOR_ANIMALS) g->animals_ok = g->animals_ok && nativeExists(native);
     KeroHudDescV1 hud = {};
     hud.size = sizeof hud;

@@ -7,8 +7,9 @@ struct Texts {
     const char *prompt, *prompt_nothing, *grouped, *merged, *partial, *stopped, *changed, *failed, *auto_on, *auto_off, *fault;
     // The screen of the bags
     const char *browse, *browse_desc, *closed, *closed_desc, *browse_prompt, *space_key, *bag, *title, *count, *thousands, *open, *tidy, *leave, *choose, *back;
-    const char *confirm, *quantity, *take, *least_most, *new_bag, *carried_bag, *hands_full, *two_new, *take_bag, *store, *carried_new, *no_room, *full, *empty, *other, *moving;
+    const char *confirm, *quantity, *take, *least_most, *new_bag, *carried_bag, *hands_full, *two_new, *take_bag, *store, *store_all, *carried_new, *no_room, *full, *empty, *other, *moving;
     const char *stored, *not_stored, *trunk_full, *not_taken, *not_all_taken, *taken_back, *bag_hidden, *screen_failed, *animal, *animals, *game_list, *not_given;
+    const char *capacity, *narcotics, *jewelry, *money;
 };
 
 inline constexpr Texts ENGLISH = {
@@ -38,7 +39,7 @@ inline constexpr Texts ENGLISH = {
     "Manage the bags with the trunk closed too",
     "Off: the bags can only be managed while the trunk is open, like the game's own list.",
     "Trunk bags", "Space", "Bag %d", "Trunk", "Bags: %d", ",", "Open", "Tidy bags", "Close", "Choose", "Back",
-    "Confirm", "Quantity", "Take", "One / most", "New bag", "Carried bag", "Two bags carried", "Two new bags", "Take bag", "Store carried",
+    "Confirm", "Quantity", "Take", "One / most", "New bag", "Carried bag", "Two bags carried", "Two new bags", "Take bag", "Stow bag", "Stow bags",
     "Carried bag + new", "No room", "Full", "The trunk is empty", "Unknown item", "Moving loot...",
     "Your bags are in the trunk.", "Not everything could be stored.", "No room in the trunk.",
     "The loot could not be taken.", "Not all of the loot could be taken.",
@@ -46,6 +47,7 @@ inline constexpr Texts ENGLISH = {
     "The loot is in a bag you carry, but the bag cannot be seen.",
     "The screen of the bags could not be shown. Is it turned off in Settings > HUD Widgets?",
     "Animal", "Animals: %d", "Press X again: take it from the game's list.", "The animal stays in the trunk.",
+    "Capacity", "Narcotics", "Jewelry", "Marked Bills",
 };
 
 inline constexpr Texts PORTUGUESE = {
@@ -75,7 +77,7 @@ inline constexpr Texts PORTUGUESE = {
     "Gerenciar também com o porta-malas fechado",
     "Desligado: só dá para gerenciar as bolsas com o porta-malas aberto, como na lista do próprio jogo.",
     "Bolsas do porta-malas", "Espaço", "Bolsa %d", "Porta-malas", "Bolsas: %d", ".", "Abrir", "Organizar", "Sair", "Escolher", "Voltar",
-    "Confirmar", "Quantidade", "Pegar", "Um / máximo", "Nova bolsa", "Na bolsa das costas", "Já tem duas bolsas", "Duas novas bolsas", "Pegar bolsa", "Guardar as suas",
+    "Confirmar", "Quantidade", "Pegar", "Um / máximo", "Nova bolsa", "Na bolsa das costas", "Já tem duas bolsas", "Duas novas bolsas", "Pegar bolsa", "Colocar bolsa", "Colocar bolsas",
     "Bolsa das costas + nova", "Sem espaço", "Cheia", "Porta-malas vazio", "Item desconhecido", "Movendo o saque...",
     "Suas bolsas estão no porta-malas.", "Não foi possível guardar tudo.", "Sem espaço no porta-malas.",
     "Não foi possível pegar o saque.", "Não foi possível pegar todo o saque.",
@@ -83,6 +85,7 @@ inline constexpr Texts PORTUGUESE = {
     "O saque está em uma bolsa que você carrega, mas ela não aparece.",
     "Não foi possível mostrar a tela das bolsas. Ela está desligada em Settings > HUD Widgets?",
     "Animal", "Animais: %d", "Aperte X de novo: retire pela lista do jogo.", "O animal continua no porta-malas.",
+    "Capacidade", "Narcóticos", "Joias", "Cédulas marcadas",
 };
 
 // Several kinds have one name in the game: told apart by what they are worth. $4000, 2000, 1000, 400 and 200.

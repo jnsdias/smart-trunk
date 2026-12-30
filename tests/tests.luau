@@ -518,6 +518,7 @@ local function world(opts)
             if g.late and g.time >= g.late.time then local l = g.late; g.late = nil; g.transfer(at(l.guid), at(l.to), l.q) end
              g.tick(1 / 60); g.press = false g.hud() end
     end
+    g.vise = vise
     local menu = SOURCES.menu(vise)
     SOURCES.main(vise, function(name)
         if name == "ui_kit" then
@@ -527,7 +528,7 @@ local function world(opts)
                 if not loaded[module] then loaded[module] = SOURCES[module](vise, get) end
                 return loaded[module]
             end
-            local kit = get("ui_kit")
+            local kit = get("ui_kit"); g.kit = kit
             local icon = kit.draw.icon
             kit.draw.icon = function(name, ...) assert(string.sub(name, 1, 4) == "btn_", "loads a picture of the game: " .. name) return icon(name, ...) end
             local draw, frame = kit.draw.text, kit.draw.end_frame
@@ -535,6 +536,8 @@ local function world(opts)
                 if opts.kit_error then error("no text") end
                 assert(not string.find((string.gsub(string.gsub(string.gsub(string.gsub(words, "é", ""), "è", ""), "ñ", ""), "ç", "")), "[\128-\255]"), "makes VISE build a picture of letters: " .. words)
                 table.insert(g.words, words)
+                if string.find(words, "^%d+$") and g.tile then table.insert(g.words, words .. "X " .. g.tile) end -- a tile: what, and how many
+                if not string.find(words, "[\128-\255]") then g.tile = words end
                 return draw(words, ...)
             end
             kit.draw.end_frame = function() g.pieces = math.max(g.pieces or 0, kit.draw.count()); frame() end
@@ -986,8 +989,8 @@ test("screen: kinds of bills are told apart, with what they are worth", function
     local ONE, THREE, TWO = 0x0E75D177, 0x38AA25DF, 0x20B875FC
     local PRICES = { { ONE, 900, 1000, 400 }, { TWO, 3600, 4000 }, { THREE, 2000, 800 }, { COKE, 800, 1600 }, { 5, 1 }, { 0xFFFFFFF0, 2 } }
     local g = browsing(nil, function(g) sell(g, PRICES); g.bag(g.trunk, { { ONE, 2 }, { TWO, 1 }, { THREE, 3 }, { ONE, 1 } }); g.bag(g.trunk, { { ONE, 1 }, { COKE, 1 } }) end)
-    open(g); sees(g, "3X CEDULAS MARCADAS (MEDIAS)", "$3.000", "1X CEDULAS MARCADAS (GRANDES)", "$4.000", "3X CEDULAS MARCADAS (VALIOSAS)", "$6.000", "$13.000", "$2.600", "BOLSAS: 2   $15.600")
-    g.tap("A", "DPAD_UP", "A", "DPAD_DOWN", "DPAD_RIGHT", "DPAD_RIGHT"); sees(g, "QUANTIDADE   $3.000"); g.tap("A"); g.run(4)
+    open(g); sees(g, "3X CEDULAS MARCADAS (MEDIAS)", "1X CEDULAS MARCADAS (GRANDES)", "3X CEDULAS MARCADAS (VALIOSAS)", "$13.000", "$2.600", "BOLSAS: 2   $15.600")
+    g.tap("A"); sees(g, "CEDULAS MARCADAS (VALIOSAS)", "$6.000", "$4.000", "$3.000"); g.tap("DPAD_RIGHT"); sees(g, "1X CEDULAS MARCADAS (GRANDES)"); g.tap("DPAD_RIGHT"); sees(g, "3X CEDULAS MARCADAS (MEDIAS)"); g.tap("A", "DPAD_DOWN", "DPAD_RIGHT", "DPAD_RIGHT"); sees(g, "QUANTIDADE   $3.000"); g.tap("A"); g.run(4)
     eq(g.moved, 2); eq(units(g), 9); eq(#g.trunk.kids[1].kids, 2); sees(g, "$10.000", "BOLSA 1")
     g = browsing(nil, function(g) sell(g, { { ONE, 1000 } }); g.bag(g.trunk, { { ONE, 1 }, { COKE, 1 } }) end) -- one price is not known: no sum
     open(g); sees(g, "$1.000", "1X COCAINA"); assert(not string.find(table.concat(g.words, "|"), "BOLSAS: 1   $", 1, true))
@@ -999,14 +1002,14 @@ test("screen: the most valuable first, in order again after every change, still 
         local all, at = table.concat(g.words, "|"), 0
         for _, w in ipairs({ ... }) do at = string.find(all, w, at + 1, true); assert(at, w .. " not in order in " .. all) end
     end
-    open(g); order("BOLSA 1", "$4.900", "BOLSA 2", "$1.900", "3X COCAINA", "1X JOIA")
+    open(g); order("$4.900", "BOLSA 1", "$1.900", "BOLSA 2", "3X COCAINA", "1X JOIA")
     g.tap("A", "A", "RB", "DPAD_DOWN", "A"); g.run(4); eq(units(g), 8); g.tap("B") -- three cocaine into the other
-    order("BOLSA 1", "$6.700", "BOLSA 2", "$100", "1X JOIA"); assert(not string.find(table.concat(g.words, "|"), "3X JOIA", 1, true), "the bag chosen before")
+    order("$6.700", "BOLSA 1", "$100", "BOLSA 2", "1X JOIA"); assert(not string.find(table.concat(g.words, "|"), "3X JOIA", 1, true), "the bag chosen before")
     -- one by one: the target passes the third bag, the second piece still goes there
     g = browsing(nil, function(g) sell(g, { { COKE, 1600 }, { JEWEL, 100 } }); g.bag(g.trunk, { { COKE, 5 } }); g.bag(g.trunk, { { JEWEL, 20 } }); g.bag(g.trunk, { { JEWEL, 5 } }) end)
-    open(g); order("BOLSA 1", "$8.000", "BOLSA 2", "$2.000", "BOLSA 3", "$500")
+    open(g); order("$8.000", "BOLSA 1", "$2.000", "BOLSA 2", "$500", "BOLSA 3")
     g.tap("A", "A", "DPAD_DOWN", "DPAD_DOWN", "A"); g.run(4); g.tap("A"); g.run(4); g.tap("B", "B"); g.run(0.2)
-    eq(#g.trunk.kids[2].kids, 1, "not into the other one"); eq(#g.trunk.kids[3].kids >= 2, true); eq(units(g), 30); order("BOLSA 1", "$4.800", "BOLSA 2", "$3.700", "BOLSA 3", "$2.000")
+    eq(#g.trunk.kids[2].kids, 1, "not into the other one"); eq(#g.trunk.kids[3].kids >= 2, true); eq(units(g), 30); order("$4.800", "BOLSA 1", "$3.700", "BOLSA 2", "$2.000", "BOLSA 3")
 end)
 
 test("screen: the HUD is hidden only while it is open", function()
@@ -1094,7 +1097,7 @@ end
 
 test("screen: X takes the whole bag along", function()
     local g = browsing(nil, function(g) carrying(g); g.bag(g.trunk, { { COKE, 4 }, { JEWEL, 5 } }); g.bag(g.trunk, { { COKE, 7 } }) end)
-    open(g); sees(g, "PEGAR BOLSA"); g.tap("X"); sees(g, "MOVENDO"); g.run(15); sees(g, "BOLSAS: 1", "GUARDAR AS SUAS"); eq(units(g), 16); eq(#g.trunk.kids, 1); eq(#g.carried.kids, 1); eq(#g.carried.kids[1].kids, 2); eq(g.back, "bag")
+    open(g); sees(g, "PEGAR BOLSA"); g.tap("X"); sees(g, "MOVENDO"); g.run(15); sees(g, "BOLSAS: 1", "COLOCAR BOLSA"); eq(units(g), 16); eq(#g.trunk.kids, 1); eq(#g.carried.kids, 1); eq(#g.carried.kids[1].kids, 2); eq(g.back, "bag")
     -- one is carried: a second one, the first is left as it is
     g = browsing(nil, function(g) carrying(g, { { COKE, 1 } }); g.bag(g.trunk, { { COKE, 4 } }) end)
     g.objects = 1; open(g); g.tap("X"); g.run(15); eq(units(g), 5); eq(#g.carried.kids, 2); eq(g.carried.kids[1].kids[1].q, 1); eq(g.back2, "bag2")
@@ -1112,9 +1115,9 @@ end)
 test("screen: RB stores the carried bags, their empty ones go", function()
     local function said(g, w) local all = string.lower(table.concat(g.notices, "|") .. "|" .. table.concat(g.words, "|")); assert(string.find(all, w, 1, true), w .. " not in " .. all) end
     local g = browsing(nil, function(g) carrying(g, { { COKE, 3 }, { JEWEL, 2 } }, { { COKE, 8 } }); g.bag(g.trunk, { { COKE, 6 } }) end)
-    open(g); sees(g, "GUARDAR AS SUAS"); g.tap("RB"); sees(g, "MOVENDO"); g.run(20)
+    open(g); sees(g, "COLOCAR BOLSAS"); g.tap("RB"); sees(g, "MOVENDO"); g.run(20)
     eq(units(g), 19); eq(#g.trunk.kids, 3); eq(#g.carried.kids, 0); eq(g.back, nil); eq(g.gone, 2); said(g, "suas bolsas"); eq(g.motions, nil, "trunk closed")
-    open(g); sees(g, "BOLSAS: 3"); assert(not string.find(table.concat(g.words, "|"), "GUARDAR AS SUAS"))
+    open(g); sees(g, "BOLSAS: 3"); assert(not string.find(table.concat(g.words, "|"), "COLOCAR BOLSA"))
     -- a bag has the room for all of it: that one, no space is taken; the one with the same loot first
     g = browsing(nil, function(g) carrying(g, { { COKE, 2 } }); g.bag(g.trunk, { { JEWEL, 20 } }); g.bag(g.trunk, { { COKE, 1 } }) end)
     open(g); g.tap("RB"); g.run(15); eq(#g.trunk.kids, 2); eq(g.trunk.kids[2].kids[1].q, 3); eq(g.asked, nil); eq(g.back, nil); said(g, "suas bolsas")
@@ -1140,7 +1143,7 @@ test("screen: RB stores the carried bags, their empty ones go", function()
     g = browsing(nil, function(g) carrying(g, { { COKE, 3 } }); g.links = {}; g.bag(g.trunk, { { COKE, 6 } }) end)
     open(g); g.tap("RB"); g.run(15); eq(#g.trunk.kids, 2); eq(g.back, "bag"); eq(g.gone, nil)
     -- not carrying any: not offered
-    g = browsing(); open(g); assert(not string.find(table.concat(g.words, "|"), "GUARDAR AS SUAS"))
+    g = browsing(); open(g); assert(not string.find(table.concat(g.words, "|"), "COLOCAR BOLSA"))
 end)
 
 test("screen: stores at once, also with the trunk open", function()
@@ -1153,14 +1156,14 @@ test("screen: take a bag, store it, take it again without closing; the last one 
     open(g); for _ = 1, 3 do g.tap("X"); g.run(8); eq(#g.carried.kids, 1); eq(#g.trunk.kids, 1); g.tap("RB"); g.run(8); eq(#g.carried.kids, 0); eq(#g.trunk.kids, 2); eq(units(g), 11) end
     g.tap("B"); eq(#g.words, 0); g.run(3); eq(g.off, 0)
     g = browsing(nil, function(g) carrying(g); g.bag(g.trunk, { { COKE, 4 } }) end)
-    open(g); g.tap("X"); g.run(10); sees(g, "PORTA-MALAS VAZIO", "GUARDAR AS SUAS"); eq(g.back, "bag"); eq(units(g), 4)
+    open(g); g.tap("X"); g.run(10); sees(g, "PORTA-MALAS VAZIO", "COLOCAR BOLSA"); assert(not string.find(table.concat(g.words, "|"), "COLOCAR BOLSAS"), "only one"); eq(g.back, "bag"); eq(units(g), 4)
     g.tap("RB"); g.run(8); sees(g, "BOLSAS: 1"); eq(g.back, nil); eq(units(g), 4); eq(#g.trunk.kids, 1); g.tap("B"); g.run(3); eq(#g.words, 0); eq(g.off, 0)
     g = browsing(nil, function(g) carrying(g); g.bag(g.trunk, { { COKE, 4 } }); g.bag(g.trunk, { { COKE, 7 } }) end)
     open(g); g.tap("X"); g.y = -8; g.run(10); eq(#g.words, 0); eq(units(g), 11); eq(#g.carried.kids, 1); eq(g.back, "bag"); eq(g.off, 0)
 end)
 
 test("screen: an empty trunk, with bags to store or without any; no button there does harm", function()
-    local g = browsing(nil, function(g) carrying(g, { { COKE, 3 } }, { { JEWEL, 2 } }) end); open(g); sees(g, "PORTA-MALAS VAZIO", "GUARDAR AS SUAS")
+    local g = browsing(nil, function(g) carrying(g, { { COKE, 3 } }, { { JEWEL, 2 } }) end); open(g); sees(g, "PORTA-MALAS VAZIO", "COLOCAR BOLSAS")
     g.tap("RB"); g.run(12); eq(#g.carried.kids, 0); eq(units(g), 5); sees(g, "BOLSAS: 1"); eq(#g.trunk.kids, 1, "the second fits into the first")
     g = browsing(nil, function() end); open(g); sees(g, "PORTA-MALAS VAZIO")
     g.tap("A", "X", "Y", "RB", "LB", "DPAD_RIGHT", "DPAD_DOWN"); g.run(2); sees(g, "PORTA-MALAS VAZIO"); eq(g.moved, 0); g.tap("B"); g.run(1); eq(#g.words, 0)
@@ -1194,6 +1197,26 @@ test("X with an animal or a thing that is no bag in the hands is the game's", fu
         g.hands = nil; g.run(0.5); g.tap("X"); g.run(0.3); sees(g, "BOLSAS: 1")
     end
     local g = browsing(); g.hands, g.animal = "deer____________", true; g.run(1); eq(g.prompt, nil, "closed trunk"); g.hands = nil; g.run(1); eq(g.prompt.text, "Bolsas do porta-malas")
+end)
+
+test("a person put into the trunk: X stays the game's until they are out and away, an animal does not do that", function()
+    local X, WHO = 0xE3BF959B, "person__________"
+    for _, human in ipairs({ true, false }) do
+        local g = browsing({ store = { browse = true, closed = false } }, function(g) g.bag(g.trunk, { { COKE, 4 } }) end)
+        local at, coords = 199, g.natives["ENTITY::GET_ENTITY_COORDS"]
+        local near = g.near or {}; g.near = table.clone(near); table.insert(g.near, WHO)
+        g.natives["PED::IS_PED_HUMAN"] = function(e) return e == WHO and human end
+        g.natives["ENTITY::GET_ENTITY_COORDS"] = function(e, ...) if e == WHO then return 100, at, 10 end return coords(e, ...) end
+        local function ours() g.blocked = {}; g.run(0.5); return g.blocked[X] == true end
+        g.open = true; g.run(1); eq(ours(), true, "before")
+        g.hands, g.animal = WHO, true; g.run(0.5); eq(ours(), false, "carried")
+        g.hands = nil; g.run(0.5); eq(ours(), not human, "in the trunk"); g.tap("X"); g.run(0.3); eq(#g.words == 0, human)
+        if human then
+            g.y = -30; g.run(1); g.y = -3; g.run(1); eq(ours(), false, "after coming back")
+            g.hands = WHO; g.run(0.5); eq(ours(), false, "taken out"); g.hands = nil; at = 260; g.run(0.5); eq(ours(), true, "left somewhere else")
+            at = 199; g.run(0.5); eq(ours(), false); g.near = near; g.run(0.5); eq(ours(), true, "gone from the game")
+        end
+    end
 end)
 
 test("an animal in the trunk: on the screen behind the bags, the game's list hands it over", function()
@@ -1252,7 +1275,7 @@ local function handing(opts)
     g.bag(g.trunk, { { COKE, 4 } })
     if opts.item then
         g.kept = g.bag(g.trunk, {}); g.kept.item, g.kept.slot = opts.item, 0x334BDC73
-        function g.link(on) for i, v in ipairs({ 0x80000000, 0, g.kept.id, 0 }) do g.memory[0x309001038 + i * 4 - 4] = on and v or 0 end end
+        function g.link(on) for i, v in ipairs({ 0, 0x80000000, 0, g.kept.id }) do g.memory[0x309001038 + i * 4 - 4] = on and v or 0 end end
         g.link(not opts.unlinked)
     end
     lying(g, "all", opts.gone and {} or { 0x00400002 })
@@ -1308,6 +1331,14 @@ end)
 test("an animal just stored: its item comes a moment later and is not left behind", function()
     local g = handing({ item = 0x1234, unlinked = true }); g.link(true); g.run(1); sees(g, "ANIMAIS: 1")
     g.tap("DPAD_RIGHT"); g.tap("X"); g.run(6); eq(g.given, 1); eq(g.spent, 1); eq(#g.trunk.kids, 1)
+end)
+
+test("an animal stored again has a new item: shown once, and that one goes when it is taken out again", function()
+    for _, clean in ipairs({ 3, 2 }) do -- known by its model, or only by the link
+        local g = handing({ item = 0xA73CBBBA, clean = clean }); g.tap("DPAD_RIGHT"); g.tap("X"); g.run(6); eq(g.spent, 1)
+        g.hands = nil; lying(g, "list", { 0x00400002 }); g.kept = g.bag(g.trunk, {}); g.kept.item, g.kept.slot = 0xA73CBBBA, 0x334BDC73; g.run(1); g.link(true); g.run(3)
+        g.tap("X"); g.run(1); sees(g, "ANIMAIS: 1"); g.tap("DPAD_RIGHT"); g.tap("X"); g.run(6); eq(g.spent, 2); eq(#g.trunk.kids, 1)
+    end
 end)
 
 test("an animal that cannot be handed over stays in the trunk", function()
@@ -1371,7 +1402,7 @@ test("X at the trunk opens the screen, the game does not get it; elsewhere it is
     -- held while walking up to it: no press
     g = browsing_open(); g.y = -8; g.run(2); eq(blocked(g), false); g.pad = { X = true }; g.y = nil; g.run(3); eq(#g.words, 0)
     -- an empty trunk: the screen as well, with bags to store or without any; no button there does harm
-    g = browsing_open(nil, function(g) carrying(g, { { COKE, 3 } }, { { JEWEL, 2 } }) end); eq(blocked(g), true); g.tap("X"); g.run(0.3); sees(g, "PORTA-MALAS VAZIO", "GUARDAR AS SUAS")
+    g = browsing_open(nil, function(g) carrying(g, { { COKE, 3 } }, { { JEWEL, 2 } }) end); eq(blocked(g), true); g.tap("X"); g.run(0.3); sees(g, "PORTA-MALAS VAZIO", "COLOCAR BOLSAS")
     g.tap("RB"); g.run(12); eq(#g.carried.kids, 0); eq(units(g), 5); sees(g, "BOLSAS: 1"); eq(#g.trunk.kids, 1, "the second fits into the first")
     g = browsing_open(nil, function() end); eq(blocked(g), true); g.tap("X"); g.run(0.3); sees(g, "PORTA-MALAS VAZIO")
     g.tap("A", "X", "Y", "RB", "LB", "DPAD_RIGHT", "DPAD_DOWN"); g.run(2); sees(g, "PORTA-MALAS VAZIO"); eq(g.moved, 0); g.tap("B"); g.run(1); eq(#g.words, 0)
@@ -1438,10 +1469,10 @@ test("screen: mouse: a pointer, choosing and clicking; the camera stays where it
     end
     local function click(button, pad) g.keys = { [button or "LMB"] = true }; g.pad = { [pad or "A"] = true }; g.run(0.1); g.keys = nil; g.run(0.05); g.pad = nil; g.run(0.3) end
     to(1000, 800); click(); sees(g, "BOLSAS: 2") -- nothing there, although the game says "accept"
-    to(560, 300); sees(g, "3X MACONHA"); click(); sees(g, "ESCOLHER", "3X MACONHA") -- the second card
-    click("RMB", "B"); sees(g, "BOLSAS: 2"); to(200, 300); sees(g, "4X COCAINA"); click(); to(200, 420); click(); sees(g, "CONFIRMAR", "1 / 4")
-    to(1558, 286); click(); sees(g, "2 / 4"); click(); sees(g, "3 / 4"); to(1414, 286); click(); sees(g, "2 / 4")
-    to(1000, 422); click(); g.run(10); eq(units(g), 14); eq(g.moved, 1, "one click, one transfer"); local found = 0; for _, bag in ipairs(g.trunk.kids) do for _, loot in ipairs(bag.kids) do if loot.item == COKE and loot.q == 2 then found += 1 end end end; eq(found, 2, "two of four")
+    to(400, 300); sees(g, "3X MACONHA"); click(); sees(g, "ESCOLHER", "3X MACONHA") -- the second card
+    click("RMB", "B"); sees(g, "BOLSAS: 2"); to(200, 300); sees(g, "4X COCAINA"); click(); to(200, 540); click(); sees(g, "CONFIRMAR", "1 / 4")
+    to(1780, 466); click(); sees(g, "2 / 4"); click(); sees(g, "3 / 4"); to(1636, 466); click(); sees(g, "2 / 4")
+    to(1300, 600); click(); g.run(10); eq(units(g), 14); eq(g.moved, 1, "one click, one transfer"); local found = 0; for _, bag in ipairs(g.trunk.kids) do for _, loot in ipairs(bag.kids) do if loot.item == COKE and loot.q == 2 then found += 1 end end end; eq(found, 2, "two of four")
     -- a click on the words at the bottom
     click("RMB", "B"); sees(g, "ESCOLHER"); click("RMB", "B"); sees(g, "BOLSAS: 2"); to(1850, 1037); click(); g.run(3); eq(#g.words, 0, "left")
     g.heading = 1; g.run(1); eq(g.heading, 1, "the camera is free again"); eq(g.still, false); eq(g.cams, 0)
@@ -1480,12 +1511,30 @@ test("screen: off by default; without the kit or if it fails, A tidies", functio
     g = browsing({ store = { browse = true }, no_kit = true }); eq(g.prompt.text, "Organizar bolsas")
 end)
 
+test("screen: the game's own pictures, asked for while it is open and given back; an animal by its photo", function()
+    local g = browsing(nil, function(g) g.bag(g.trunk, { { COKE, 4 }, { PILLS, 1 }, { GOLD, 2 } }) end)
+    local held, drawn, loaded = {}, {}, false
+    g.vise.gameui.texture_set = function(key) held[key] = true return loaded end
+    g.vise.gameui.texture_set_release = function(key) assert(held[key], "not held"); held[key] = nil return true end
+    g.natives["0x8D4DB9B0A2CE7065"] = function(key, group, x, y, w, h, _, _, _, _, a, u1, v1, u2, v2)
+        eq(key, group); assert(loaded, "drawn before it is loaded"); assert(x > 0 and x < 1 and y > 0 and y < 1 and w > 0 and h > 0 and a > 0 and a <= 255 and u1 == 0 and u2 == 1 and v1 < v2); drawn[key] = true
+    end
+    g.natives["0x9F47B86CD5A28148"] = function() end; g.kit.draw.use("game")
+    open(g); sees(g, "4X COCAINA"); eq(next(drawn), nil); loaded = true; g.run(0.1) -- names until the pictures are there
+    for _, key in ipairs({ "0xC3A7C04FCEDDF9DB", "0x30E488F5E9557ED0", "0xDB84E2EAEB0BBFCA", "0x4F89D5B5D595403C", "0xA3F02D9B1D959077", "0x90923EA1780D853E", "0x03530319258D66AF" }) do assert(drawn[key], key) end
+    assert(not string.find(table.concat(g.words, "|"), "COCAINA"), "the picture instead of the name"); g.tap("A"); sees(g, "|COCAINA|")
+    g.tap("B", "B"); eq(#g.words, 0); g.run(3); eq(next(held), nil, "all given back")
+    g.natives["0x8D4DB9B0A2CE7065"] = function() error("no such native") end; open(g); g.run(0.1); sees(g, "4X COCAINA") -- other game: names
+    local P = SOURCES.pictures(); eq(P.animal("0x19C29F14560B5178"), "0x4E0F0DB3D9417FA1"); eq(P.animal("0x4E0F0DB3D9417FA1"), nil); eq(P.animal("0x6B6DFC5EEB3E19"), "0x318DE0C9E3C9E474"); eq(P.animal(nil), nil)
+end)
+
 test("screen: a full trunk stays below what the game draws in a frame", function()
-    local g = browsing(nil, function(g) local all = {}; for _, l in ipairs({ COKE, JEWEL, 0xC7E59BAC, 0xBEFB879F, 0x661B9048, PILLS, HALF, GOLD }) do table.insert(all, { l, 1200 }) end; sell(g, all); for i = 1, 10 do g.bag(g.trunk, { { COKE, 1 }, { JEWEL, 5 }, { 0xC7E59BAC, 2 }, { 0xBEFB879F, 1 }, { 0x661B9048, 1 }, { PILLS, 1 }, { HALF, 1 }, { GOLD, 1 } }) end end)
+    for _, pictures in ipairs({ false, true }) do local g = browsing(nil, function(g) local all = {}; for _, l in ipairs({ COKE, JEWEL, 0xC7E59BAC, 0xBEFB879F, 0x661B9048, PILLS, HALF, GOLD }) do table.insert(all, { l, 1200 }) end; sell(g, all); for i = 1, 10 do g.bag(g.trunk, { { COKE, 1 }, { JEWEL, 5 }, { 0xC7E59BAC, 2 }, { 0xBEFB879F, 1 }, { 0x661B9048, 1 }, { PILLS, 1 }, { HALF, 1 }, { GOLD, 1 } }) end end)
+    if pictures then g.vise.gameui.texture_set = function() return true end; g.natives["0x8D4DB9B0A2CE7065"] = function() g.pics = (g.pics or 0) + 1 end end
     open(g); sees(g, "BOLSAS: 10"); for _ = 1, 9 do g.tap("DPAD_RIGHT") end; sees(g, "BOLSA 10"); g.tap("A"); for _ = 1, 7 do g.tap("DPAD_DOWN") end; g.tap("A"); g.run(1)
     local pad = g.pieces; g.pieces = 0; for _ = 1, 3 do g.keys = { UP = true }; g.run(0.1); g.keys = nil; g.run(0.1) end
     g.keys = { BACK = true }; g.run(0.1); g.keys = nil; g.run(0.1); g.keys = { BACK = true }; g.run(0.1); g.keys = nil; g.run(1)
-    print("    most pieces: " .. pad .. ", with keys: " .. g.pieces); assert(pad < 355 and g.pieces < 355)
+    print("    most pieces, pictures " .. tostring(pictures) .. ": " .. pad .. ", with keys: " .. g.pieces); assert(pad < 355 and g.pieces < 355) end
 end)
 
 test("take: into a new bag or one that has room, never a third bag", function()
