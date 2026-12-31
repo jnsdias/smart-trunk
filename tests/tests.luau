@@ -961,6 +961,45 @@ test("screen: runs a pending transfer at the previous speed and slows again afte
     g.run(1); eq(g.late, nil); eq(g.moved, 1); eq(units(g), 14); eq(g.scale, 0.01)
 end)
 
+test("screen: a manual move still queued after 0.6 seconds keeps the previous speed", function()
+    local g = browsing({ lag = 1 })
+    g.scale = 0.75
+    open(g); g.tap("A", "A", "DPAD_DOWN", "A"); g.run(0.6)
+    assert(g.late); eq(g.scale, 0.75); eq(g.scale_changes, 2)
+    g.run(1); eq(g.late, nil); eq(g.moved, 1); eq(units(g), 14); eq(g.scale, 0.01)
+end)
+
+test("screen: the final tidy move keeps the previous speed past the check timeout", function()
+    local g = browsing({ lag = 2 })
+    g.scale = 0.75
+    open(g); g.tap("Y"); g.run(1.6)
+    assert(g.late); eq(g.scale, 0.75); eq(g.scale_changes, 2)
+    g.run(1); eq(g.late, nil); eq(g.moved, 1); eq(#g.trunk.kids, 1); eq(units(g), 14); eq(g.scale, 0.01)
+end)
+
+test("screen: a slow move split across two records waits for each one", function()
+    local g = browsing({ lag = 0.5 }, function(g)
+        g.bag(g.trunk, { { COKE, 1 }, { COKE, 1 } }); g.bag(g.trunk, { { COKE, 1 } })
+    end)
+    open(g); g.tap("A", "A", "DPAD_DOWN", "RB", "A"); g.run(0.6)
+    assert(g.late); eq(g.moved, 2); eq(g.scale, 1); eq(g.scale_changes, 2)
+    g.run(1); eq(g.late, nil); eq(#g.trunk.kids, 1); eq(units(g), 3); eq(g.scale, 0.01)
+end)
+
+test("screen: a timeout releases the controls but keeps the previous speed until the write lands", function()
+    for _, tidy in ipairs({ false, true }) do
+        local g = browsing({ lag = 8 })
+        g.scale = 0.75
+        open(g)
+        if tidy then g.tap("Y") else g.tap("A", "A", "DPAD_DOWN", "A") end
+        g.run(6.5)
+        assert(g.late); eq(g.scale, 0.75); eq(g.scale_changes, 2)
+        assert(#g.words > 0 and not string.find(table.concat(g.words, "|"), "MOVENDO"))
+        g.tap(tidy and "Y" or "A"); eq(g.moved, 1, "no duplicate while the first move is queued")
+        g.run(2); eq(g.late, nil); eq(g.moved, 1); eq(units(g), 14); eq(g.scale, 0.01)
+    end
+end)
+
 test("screen: respects another script's speed and releases its own if the main tick stops", function()
     local g = browsing(); open(g); g.scale = 0.5; g.tap("B"); eq(g.scale, 0.5)
     g = browsing(); open(g); eq(g.scale, 0.01)
