@@ -3294,7 +3294,89 @@ vise.on_tick(function(dt)
             start("watch")
         end
     end
+
+    -- Both ways of opening the bag screen have run now. Keep the world slow during
+    -- reads and refreshes. Give pending inventory writes and physical bags time to finish.
+    if screen and screen.is_open and at_trunk and manages() and not fault then
+        local manual = moving and not moving.read and (#moving.parts > 0 or (moving.sent and sent))
+        local packing = plan and (plan.sent or (not plan.stopped and plan.moves[plan.i]))
+        watcher.menu_mode = (taking or manual or packing) and "transfer" or "browse"
+    end
 end)
+
+-- A full pause stops the frame counter VISE uses for input and menu updates.
+-- Leave the timer running. Only write the script scale when changing modes.
+function watcher.bind_menu_speed()
+    local SLOW = 0.01
+    local saved, owned, skip = nil, false, false
+    local function read_scale()
+        local ok, value = pcall(vise.native.call, "MISC::_GET_SCRIPT_TIME_SCALE", "->f32")
+        if ok and type(value) == "number" and value >= 0 and value < math.huge then
+            return value
+        end
+        return nil
+    end
+
+    local function sync_speed(mode)
+        local slow = mode == "browse"
+        if not mode then
+            skip = false
+        end
+        if skip or slow == owned then
+            if not mode then
+                saved = nil
+            end
+            return
+        end
+        if not vise.native.available() then
+            return
+        end
+        local current = read_scale()
+        if not current then
+            skip = not owned -- retry a pending restore when reads recover
+            return
+        end
+        if not saved then
+            if current <= SLOW + 0.000001 or current > 1 then
+                skip = true
+                return
+            end
+            saved = current
+        elseif math.abs(current - (owned and SLOW or saved)) > 0.000001 then
+            -- Another script took over, including during a transfer. Leave its value alone.
+            saved, owned, skip = nil, false, mode ~= nil
+            return
+        end
+
+        local target = slow and SLOW or saved
+        local ok = pcall(vise.native.call, "MISC::SET_TIME_SCALE", "f32->", target)
+        local after = read_scale()
+        if after and math.abs(after - target) <= 0.000001 then
+            owned = slow
+            if not mode then
+                saved = nil
+            end
+        elseif slow then
+            -- If the readback failed after a successful call, still check on release.
+            owned = ok and after == nil
+            skip = not owned
+        end
+        -- A rejected restore keeps ownership. Check the value again next tick.
+    end
+
+    -- VISE runs handlers in registration order. This one also releases the scale
+    -- if the main handler errors out and VISE retires it while the menu is open.
+    vise.on_tick(function()
+        local mode = watcher.menu_mode
+        watcher.menu_mode = nil
+        sync_speed(mode)
+    end)
+    vise.on_unload(function(why)
+        if why ~= "shutdown" then
+            sync_speed(nil)
+        end
+    end)
+end
 
 vise.ui.on_hud(function()
     if message and message_left > 0 then
@@ -3319,5 +3401,6 @@ if vise.on_unload then
             end
         end
     end)
+    watcher.bind_menu_speed()
 end
 log("1.3.0 loaded")

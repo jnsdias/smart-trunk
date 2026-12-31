@@ -40,6 +40,8 @@ Desligado por padrão. Ligue **Gerenciar as bolsas** no menu, abra o porta-malas
 
 Não há animação: a bolsa ou o animal simplesmente aparece no personagem.
 
+Com o **VISE**, o jogo roda a 1% da velocidade normal enquanto você olha as bolsas. A velocidade anterior volta durante a transferência do saque, ao pegar ou guardar bolsas e ao fechar a tela.
+
 | Ação | Xbox | PlayStation | Teclado | Mouse |
 |---|---|---|---|---|
 | Escolher | **Direcional** | **Direcional** | **Setas** | Mover |
