@@ -40,6 +40,8 @@ Off by default. Turn on **Manage the bags** in the menu, open the trunk and pres
 
 There is no animation: the bag or the animal simply appears on your character.
 
+With **VISE**, the world slows to 1% of normal speed while you browse. The previous speed returns while the game moves loot, takes or stows bags, and when you close the screen.
+
 | Action | Xbox | PlayStation | Keyboard | Mouse |
 |---|---|---|---|---|
 | Choose | **D-pad** | **D-pad** | **Arrows** | Move |

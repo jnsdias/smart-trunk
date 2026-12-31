@@ -409,6 +409,10 @@ local function world(opts)
         local n = g.links and g.links[e]; if n then buffer.writeu32(out, 0, 0x80000000); buffer.writeu32(out, 8, n.id) end
     end
     natives["MISC::_GET_SCRIPT_TIME_SCALE"] = function() return g.scale or 1 end
+    natives["MISC::SET_TIME_SCALE"] = function(scale)
+        g.scale = scale
+        g.scale_changes = (g.scale_changes or 0) + 1
+    end
     natives["PAD::IS_CONTROL_JUST_PRESSED"] = function(_, control) return control == 0xE3BF959B and g.key == true end
     g.unseen = {}; natives["ENTITY::SET_ENTITY_VISIBLE"] = function(e, on) g.unseen[e] = not on or nil end
     natives["PAD::SET_INPUT_EXCLUSIVE"] = function(pad, control) eq(pad, 0); g.blocked = g.blocked or {}; g.blocked[control] = true end
@@ -457,6 +461,7 @@ local function world(opts)
     natives["INVENTORY::_SET_ITEM_FOR_ENTITY"] = function(_, o, guid) g.links = g.links or {}; g.links[o] = at(guid); g.linked = at(guid) end
     local cmd, seq
     seq = 0
+    g.ticks = {}
     local vise = {
         log = function(t) table.insert(g.logs, t) end,
         joaat = function(t) return t end,
@@ -507,7 +512,8 @@ local function world(opts)
             pad_is_down = function(b) return g.pad ~= nil and g.pad[b] == true end },
         menu = { sync = function(json) g.menu = json return true end, poll_cmd = function() return cmd end },
         ui = { on_hud = function(f) g.hud = f end, measure_text = function() return 100 end, draw_rect = function() end, draw_text = function() end },
-        on_tick = function(f) g.tick = f end, on_unload = function(f) local older = g.unload; g.unload = function(why) f(why); if older then older(why) end end end,
+        on_tick = function(f) table.insert(g.ticks, f) end,
+        on_unload = function(f) local older = g.unload; g.unload = function(why) f(why); if older then older(why) end end end,
     }
     function g.click(id, kind, value)
         seq += 1
@@ -516,7 +522,9 @@ local function world(opts)
     function g.run(seconds)
         for _ = 1, seconds * 60 do g.time = (g.time or 0) + 1 / 60; table.clear(g.words)
             if g.late and g.time >= g.late.time then local l = g.late; g.late = nil; g.transfer(at(l.guid), at(l.to), l.q) end
-             g.tick(1 / 60); g.press = false g.hud() end
+            for _, tick in ipairs(g.ticks) do tick(1 / 60) end
+            g.press = false; g.hud()
+        end
     end
     g.vise = vise
     local menu = SOURCES.menu(vise)
@@ -621,6 +629,7 @@ test("mod: the automatic tidies what is in the trunk when the game starts", func
     g.bag(g.trunk, { { COKE, 1 } }); g.bag(g.trunk, { { COKE, 1 } }); g.bag(g.carried, { { COKE, 1 } }); g.bag(g.carried, { { COKE, 1 } })
     g.run(20)
     eq(#g.trunk.kids, 1); eq(#g.carried.kids, 2, "carried"); eq(units(g), 4)
+    eq(g.scale_changes, nil, "automatic tidying leaves the game speed alone")
     g = world({ store = { auto = false } })
     g.bag(g.trunk, { { COKE, 1 } }); g.bag(g.trunk, { { COKE, 1 } }); g.run(20)
     eq(g.moved, 0, "automatic off")
@@ -932,6 +941,70 @@ local function sees(g, ...)
     for _, w in ipairs({ ... }) do assert(string.find(all, w, 1, true), w .. " is not in " .. all) end
 end
 local function open(g) if #g.words == 0 then g.press = true; g.run(0.5) end end -- it stays open while taking and storing
+
+test("screen: slows only while browsing and restores the previous speed on close or reload", function()
+    local g = browsing()
+    eq(g.scale_changes, nil)
+    g.scale = 0.75
+    open(g); g.tap("A", "B"); eq(g.scale, 0.01); eq(g.scale_changes, 1)
+    g.tap("B"); eq(g.scale, 0.75)
+    g.open = true; g.run(1); g.tap("X"); eq(g.scale, 0.01)
+    g.unload("reload"); eq(g.scale, 0.75)
+end)
+
+test("screen: runs a pending transfer at the previous speed and slows again after it completes", function()
+    local g = browsing({ lag = 0.12 })
+    g.scale = 0.75
+    open(g); g.tap("A", "A", "DPAD_DOWN"); eq(g.scale, 0.01)
+    g.pad = { A = true }; g.run(0.05); g.pad = nil
+    assert(g.late); eq(g.scale, 0.75)
+    g.run(1); eq(g.late, nil); eq(g.moved, 1); eq(units(g), 14); eq(g.scale, 0.01)
+end)
+
+test("screen: a manual move still queued after 0.6 seconds keeps the previous speed", function()
+    local g = browsing({ lag = 1 })
+    g.scale = 0.75
+    open(g); g.tap("A", "A", "DPAD_DOWN", "A"); g.run(0.6)
+    assert(g.late); eq(g.scale, 0.75); eq(g.scale_changes, 2)
+    g.run(1); eq(g.late, nil); eq(g.moved, 1); eq(units(g), 14); eq(g.scale, 0.01)
+end)
+
+test("screen: the final tidy move keeps the previous speed past the check timeout", function()
+    local g = browsing({ lag = 2 })
+    g.scale = 0.75
+    open(g); g.tap("Y"); g.run(1.6)
+    assert(g.late); eq(g.scale, 0.75); eq(g.scale_changes, 2)
+    g.run(1); eq(g.late, nil); eq(g.moved, 1); eq(#g.trunk.kids, 1); eq(units(g), 14); eq(g.scale, 0.01)
+end)
+
+test("screen: a slow move split across two records waits for each one", function()
+    local g = browsing({ lag = 0.5 }, function(g)
+        g.bag(g.trunk, { { COKE, 1 }, { COKE, 1 } }); g.bag(g.trunk, { { COKE, 1 } })
+    end)
+    open(g); g.tap("A", "A", "DPAD_DOWN", "RB", "A"); g.run(0.6)
+    assert(g.late); eq(g.moved, 2); eq(g.scale, 1); eq(g.scale_changes, 2)
+    g.run(1); eq(g.late, nil); eq(#g.trunk.kids, 1); eq(units(g), 3); eq(g.scale, 0.01)
+end)
+
+test("screen: a timeout releases the controls but keeps the previous speed until the write lands", function()
+    for _, tidy in ipairs({ false, true }) do
+        local g = browsing({ lag = 8 })
+        g.scale = 0.75
+        open(g)
+        if tidy then g.tap("Y") else g.tap("A", "A", "DPAD_DOWN", "A") end
+        g.run(6.5)
+        assert(g.late); eq(g.scale, 0.75); eq(g.scale_changes, 2)
+        assert(#g.words > 0 and not string.find(table.concat(g.words, "|"), "MOVENDO"))
+        g.tap(tidy and "Y" or "A"); eq(g.moved, 1, "no duplicate while the first move is queued")
+        g.run(2); eq(g.late, nil); eq(g.moved, 1); eq(units(g), 14); eq(g.scale, 0.01)
+    end
+end)
+
+test("screen: respects another script's speed and releases its own if the main tick stops", function()
+    local g = browsing(); open(g); g.scale = 0.5; g.tap("B"); eq(g.scale, 0.5)
+    g = browsing(); open(g); eq(g.scale, 0.01)
+    table.remove(g.ticks, 1); g.run(0.1); eq(g.scale, 1)
+end)
 
 test("screen: bags, what is in one, and back; nothing is moved", function()
     local g = browsing(); eq(g.prompt.text, "Bolsas do porta-malas"); eq(g.prompt.bright, true)
@@ -1503,6 +1576,7 @@ end)
 test("screen: closes when the car is gone or the option is turned off", function()
     for _, change in ipairs({ function(g) g.y = -8 end, function(g) g.click("browse", "toggle", false) end }) do
         local g = browsing(); open(g); assert(#g.words > 0); change(g); g.run(1); eq(#g.words, 0)
+        eq(g.scale, 1, "restored on forced close")
     end
 end)
 

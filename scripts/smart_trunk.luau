@@ -43,6 +43,7 @@ local NO_ENTITY = string.rep("\0", 16)
 local LINES_PER_TICK = 8 -- VISE drops lines when a script logs more than 16 per tick
 local WAIT_AFTER_MOVE = 0.4 -- the game works a transfer off in a queue
 local WAIT_BEFORE_CHECK = 1.5
+local SCREEN_WAIT_LIMIT = 6 -- release the controls even if a move or a refresh never finishes
 local MAX_PASSES = 6 -- of tidying, each one leaves fewer bags or fewer places with the same loot
 local READS_PER_TICK = 150
 local READS_PER_TICK_WATCH = 40
@@ -691,6 +692,10 @@ local function sent_done()
 end
 
 local function send(inv, m)
+    -- The player can try again after the screen gives back control. Don't submit the same move twice.
+    if sent and sent.timed_out and sent.inv == inv and screen and screen.is_open and not sent_done() then
+        return false
+    end
     -- Look again right before the call: both records must still be what the search saw.
     if current_inventory() ~= inv then
         log("another character or save, rest skipped")
@@ -721,6 +726,13 @@ local function work_off(dt)
     local soon = plan.sent and plan.time > (plan.i > #plan.moves and 0.2 or 0) and sent_done()
     if plan.wait > 0 and not soon then
         return
+    end
+    -- On the bag screen a check of the old contents can plan the same move again.
+    if plan.sent and not soon and screen and screen.is_open then
+        if plan.time < SCREEN_WAIT_LIMIT then
+            return
+        end
+        plan.stopped = true
     end
     plan.sent = false
     local m = plan.moves[plan.i]
@@ -2790,19 +2802,26 @@ local function update_screen(dt)
     elseif open and moving then
         moving.time += dt
         if #moving.parts > 0 then -- one at a time
-            if moving.time > 0.15 or not moving.sent or sent_done() then
+            if not moving.sent or sent_done() then
                 local part = table.remove(moving.parts, 1)
-                moving.time, moving.sent = 0, true
-                if not (moving.inv and send(moving.inv, { loot = part.loot, from = moving.from, to = moving.to, n = part.n })) then
+                moving.time = 0
+                moving.sent = moving.inv and send(moving.inv, { loot = part.loot, from = moving.from, to = moving.to, n = part.n })
+                if not moving.sent then
                     moving.parts = {}
                     say(T.stopped)
                 end
+            elseif moving.time >= SCREEN_WAIT_LIMIT then
+                moving.parts = {}
+                say(T.stopped)
             end
-        elseif not moving.read and (moving.time > 0.6 or (moving.time > 0.05 and sent_done())) then
+        elseif not moving.read and (not moving.sent or moving.time >= SCREEN_WAIT_LIMIT or (moving.time > 0.05 and sent_done())) then
             job = nil
-            moving.read, moving.old = true, snapshot
+            moving.read, moving.old, moving.time = true, snapshot, 0
             start("watch")
-        elseif moving.read and (snapshot ~= moving.old or moving.time > 6) then
+        elseif moving.read and (snapshot ~= moving.old or moving.time > SCREEN_WAIT_LIMIT) then
+            if sent and sent.inv == last_inv then
+                sent.timed_out = true
+            end
             moving, screen.busy, screen.seen = nil, false, snapshot
             screen:refresh()
         end
@@ -3294,7 +3313,91 @@ vise.on_tick(function(dt)
             start("watch")
         end
     end
+
+    -- Both ways of opening the bag screen have run now. Keep the world slow during
+    -- reads and refreshes. Give pending inventory writes and physical bags time to finish.
+    if screen and screen.is_open and at_trunk and manages() and not fault then
+        local manual = moving and not moving.read and (#moving.parts > 0 or (moving.sent and sent))
+        local packing = plan and (plan.sent or (not plan.stopped and plan.moves[plan.i]))
+        -- A timeout can release the screen before the game acknowledges the last write.
+        local transfer = taking or manual or packing or (sent and sent.inv == last_inv and not sent_done())
+        watcher.menu_mode = transfer and "transfer" or "browse"
+    end
 end)
+
+-- A full pause stops the frame counter VISE uses for input and menu updates.
+-- Leave the timer running. Only write the script scale when changing modes.
+function watcher.bind_menu_speed()
+    local SLOW = 0.01
+    local saved, owned, skip = nil, false, false
+    local function read_scale()
+        local ok, value = pcall(vise.native.call, "MISC::_GET_SCRIPT_TIME_SCALE", "->f32")
+        if ok and type(value) == "number" and value >= 0 and value < math.huge then
+            return value
+        end
+        return nil
+    end
+
+    local function sync_speed(mode)
+        local slow = mode == "browse"
+        if not mode then
+            skip = false
+        end
+        if skip or slow == owned then
+            if not mode then
+                saved = nil
+            end
+            return
+        end
+        if not vise.native.available() then
+            return
+        end
+        local current = read_scale()
+        if not current then
+            skip = not owned -- retry a pending restore when reads recover
+            return
+        end
+        if not saved then
+            if current <= SLOW + 0.000001 or current > 1 then
+                skip = true
+                return
+            end
+            saved = current
+        elseif math.abs(current - (owned and SLOW or saved)) > 0.000001 then
+            -- Another script took over, including during a transfer. Leave its value alone.
+            saved, owned, skip = nil, false, mode ~= nil
+            return
+        end
+
+        local target = slow and SLOW or saved
+        local ok = pcall(vise.native.call, "MISC::SET_TIME_SCALE", "f32->", target)
+        local after = read_scale()
+        if after and math.abs(after - target) <= 0.000001 then
+            owned = slow
+            if not mode then
+                saved = nil
+            end
+        elseif slow then
+            -- If the readback failed after a successful call, still check on release.
+            owned = ok and after == nil
+            skip = not owned
+        end
+        -- A rejected restore keeps ownership. Check the value again next tick.
+    end
+
+    -- VISE runs handlers in registration order. This one also releases the scale
+    -- if the main handler errors out and VISE retires it while the menu is open.
+    vise.on_tick(function()
+        local mode = watcher.menu_mode
+        watcher.menu_mode = nil
+        sync_speed(mode)
+    end)
+    vise.on_unload(function(why)
+        if why ~= "shutdown" then
+            sync_speed(nil)
+        end
+    end)
+end
 
 vise.ui.on_hud(function()
     if message and message_left > 0 then
@@ -3319,5 +3422,6 @@ if vise.on_unload then
             end
         end
     end)
+    watcher.bind_menu_speed()
 end
 log("1.3.0 loaded")
